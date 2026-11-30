@@ -68,3 +68,26 @@ def test_rank_catalog_returns_best_fiscal_match_first() -> None:
     assert matches[0].code == "122011200"
     assert matches[0].metadata["cst"] == "200"
     assert matches[0].score > matches[1].score
+
+
+def test_empty_queries_and_catalog_return_empty_results() -> None:
+    router = SemanticRouter(settings=Settings(), embedder=FakeEmbedder())
+
+    assert router.is_in_scope("   ") == (False, 0.0)
+    assert router.rank_catalog("consulta fiscal", []) == []
+    assert router.rank_catalog(" ", [{"code": "01", "description": "Serviço"}]) == []
+
+
+def test_embedder_is_initialized_lazily(monkeypatch) -> None:
+    instances = []
+
+    class TrackedEmbedder(FakeEmbedder):
+        def __init__(self, model_name: str) -> None:
+            instances.append(model_name)
+
+    monkeypatch.setattr("app.services.semantic_router.TextEmbedding", TrackedEmbedder)
+    router = SemanticRouter(settings=Settings(embedding_model_name="local-test-model"))
+
+    assert instances == []
+    assert router.is_in_scope("Simular CBS de um serviço")[0] is True
+    assert instances == ["local-test-model"]
