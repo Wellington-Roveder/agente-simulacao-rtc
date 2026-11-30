@@ -2,10 +2,12 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+from openai import APIError
 
 from app.core.config import Settings
-from app.core.errors import RFBUnavailableError
+from app.core.errors import LLMProviderError, RFBUnavailableError, RFBValidationError
 from app.schemas.fiscal import (
     EstadoItemCalculo,
     ObjetoCalculadoRFB,
@@ -133,8 +135,7 @@ async def test_agent_redacts_pii_and_executes_rfb_tool() -> None:
     assert "123.456.789-00" not in json.dumps(first_call_messages)
     assert "[CPF_OCULTO]" in json.dumps(first_call_messages)
     assert (
-        mock_llm.chat.completions.create.call_args_list[0].kwargs["max_tokens"]
-        == 1024
+        mock_llm.chat.completions.create.call_args_list[0].kwargs["max_tokens"] == 1024
     )
     mock_cache.save_session.assert_awaited_once()
 
@@ -215,3 +216,150 @@ async def test_agent_stops_after_rfb_unavailable() -> None:
         "Tente novamente mais tarde."
     )
     mock_llm.chat.completions.create.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_agent_translates_llm_api_error() -> None:
+    mock_llm = MagicMock()
+    mock_llm.chat.completions.create = AsyncMock(
+        side_effect=APIError(
+            "provider offline",
+            request=httpx.Request("POST", "https://llm.test"),
+            body=None,
+        )
+    )
+    mock_cache = AsyncMock()
+    mock_cache.get_session.return_value = None
+    mock_router = MagicMock()
+    mock_router.is_in_scope.return_value = (True, 0.9)
+    agent = FiscalOrchestratorAgent(
+        settings=Settings(),
+        rfb_client=AsyncMock(),
+        cache_service=mock_cache,
+        semantic_router=mock_router,
+        openai_client=mock_llm,
+    )
+
+    with pytest.raises(LLMProviderError, match="Falha na API"):
+        await agent.process_message("sess-api-error", "Simule CBS e IBS")
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_validates_simples_and_arguments() -> None:
+    mock_rfb = AsyncMock()
+    mock_rfb.calcular_simples_nacional.return_value = ResultadoObservabilidadeRFB(
+        objetos=[
+            ObjetoCalculadoRFB(
+                nObj=1,
+                estadoItem=EstadoItemCalculo.CALCULADO,
+            )
+        ]
+    )
+    agent = FiscalOrchestratorAgent(
+        settings=Settings(),
+        rfb_client=mock_rfb,
+        cache_service=AsyncMock(),
+        semantic_router=MagicMock(),
+        openai_client=MagicMock(),
+    )
+    arguments = {
+        "data": "2027-03-10",
+        "itens": [{"baseCalculo": "100.00"}],
+    }
+
+    result = await agent._execute_tool(
+        "simular_simples_nacional", json.dumps(arguments)
+    )
+
+    assert result["objetos"][0]["estadoItem"] == "CALCULADO"
+    mock_rfb.calcular_simples_nacional.assert_awaited_once()
+
+    invalid_json = await agent._execute_tool("qualquer", "{")
+    invalid_payload = await agent._execute_tool(
+        "simular_simples_nacional",
+        json.dumps({"data": "2027-03-10", "itens": []}),
+    )
+    unknown_tool = await agent._execute_tool("nao_existe", "{}")
+
+    assert "Argumentos JSON inválidos" in invalid_json["erro"]
+    assert "erro_execucao" in invalid_payload
+    assert "Ferramenta desconhecida" in unknown_tool["erro"]
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_translates_rfb_validation_error() -> None:
+    mock_rfb = AsyncMock()
+    mock_rfb.calcular_simples_nacional.side_effect = RFBValidationError("entrada")
+    agent = FiscalOrchestratorAgent(
+        settings=Settings(),
+        rfb_client=mock_rfb,
+        cache_service=AsyncMock(),
+        semantic_router=MagicMock(),
+        openai_client=MagicMock(),
+    )
+
+    result = await agent._execute_tool(
+        "simular_simples_nacional",
+        json.dumps({"data": "2027-03-10", "itens": [{"baseCalculo": "100.00"}]}),
+    )
+
+    assert result == {"erro_execucao": "entrada"}
+
+
+@pytest.mark.asyncio
+async def test_consultar_atividades_uses_cache_or_fetches_and_caches() -> None:
+    cache = AsyncMock()
+    rfb = AsyncMock()
+    activities = [{"code": f"{number:02}"} for number in range(25)]
+    agent = FiscalOrchestratorAgent(
+        settings=Settings(),
+        rfb_client=rfb,
+        cache_service=cache,
+        semantic_router=MagicMock(),
+        openai_client=MagicMock(),
+    )
+
+    cache.get_fiscal_table.return_value = activities
+    cached = await agent._execute_tool(
+        "consultar_atividades_simples", '{"data_vigencia":"2027-03-10"}'
+    )
+    assert cached["fonte"] == "cache_redis"
+    assert len(cached["atividades"]) == 20
+    rfb.listar_atividades_simples.assert_not_awaited()
+
+    cache.get_fiscal_table.return_value = None
+    rfb.listar_atividades_simples.return_value = activities
+    fetched = await agent._execute_tool(
+        "consultar_atividades_simples", '{"data_vigencia":"2027-03-10"}'
+    )
+    assert fetched["fonte"] == "rfb_api"
+    assert len(fetched["atividades"]) == 20
+    cache.set_fiscal_table.assert_awaited_once_with(
+        "atividades_sn:2027-03-10", activities
+    )
+
+
+@pytest.mark.asyncio
+async def test_agent_returns_fallback_when_tool_round_limit_is_reached() -> None:
+    mock_llm = MagicMock()
+    mock_llm.chat.completions.create = AsyncMock(
+        return_value=_make_tool_completion("call", "inexistente", {})
+    )
+    mock_cache = AsyncMock()
+    mock_cache.get_session.return_value = None
+    mock_router = MagicMock()
+    mock_router.is_in_scope.return_value = (True, 0.9)
+    agent = FiscalOrchestratorAgent(
+        settings=Settings(),
+        rfb_client=AsyncMock(),
+        cache_service=mock_cache,
+        semantic_router=mock_router,
+        openai_client=mock_llm,
+        max_tool_rounds=2,
+    )
+
+    result = await agent.process_message("sess-rounds", "Simule uma operação")
+
+    assert "limite de etapas" in result.reply
+    assert len(result.tool_executions) == 2
+    assert mock_llm.chat.completions.create.await_count == 2
