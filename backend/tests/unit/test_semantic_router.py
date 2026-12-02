@@ -70,6 +70,32 @@ def test_rank_catalog_returns_best_fiscal_match_first() -> None:
     assert matches[0].score > matches[1].score
 
 
+def test_rank_catalog_reuses_cached_embeddings_for_same_catalog_size() -> None:
+    class CountingEmbedder(FakeEmbedder):
+        def __init__(self) -> None:
+            self.documents: list[list[str]] = []
+
+        def embed(self, documents: list[str]) -> list[np.ndarray]:
+            self.documents.append(documents)
+            return super().embed(documents)
+
+    embedder = CountingEmbedder()
+    router = SemanticRouter(settings=Settings(), embedder=embedder)
+    catalog = [
+        {"code": "01", "description": "Serviço de educação"},
+        {"code": "02", "description": "Curso de formação"},
+    ]
+
+    router.rank_catalog("curso", catalog, cache_key="catalogo:teste")
+    router.rank_catalog("educação", catalog, cache_key="catalogo:teste")
+
+    assert embedder.documents == [
+        ["Serviço de educação", "Curso de formação"],
+        ["curso"],
+        ["educação"],
+    ]
+
+
 def test_empty_queries_and_catalog_return_empty_results() -> None:
     router = SemanticRouter(settings=Settings(), embedder=FakeEmbedder())
 
