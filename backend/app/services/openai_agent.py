@@ -15,6 +15,7 @@ from app.core.errors import (
 from app.core.security import sanitize_pii
 from app.schemas.fiscal import OperacaoRegimeGeralInput, OperacaoSimplesInput
 from app.services.cache_service import CacheService
+from app.services.fiscal_catalog import FiscalCatalogService
 from app.services.rfb_client import RFBFiscalClient
 from app.services.semantic_router import SemanticRouter
 
@@ -141,12 +142,16 @@ class FiscalOrchestratorAgent:
         semantic_router: SemanticRouter,
         openai_client: AsyncOpenAI | None = None,
         max_tool_rounds: int = 4,
+        catalog_service: FiscalCatalogService | None = None,
     ) -> None:
         self._model = settings.llm_model
         self._max_history_messages = settings.max_history_messages
         self._rfb = rfb_client
         self._cache = cache_service
         self._router = semantic_router
+        self._catalog = catalog_service or FiscalCatalogService(
+            rfb_client, cache_service, semantic_router
+        )
         self._llm = openai_client or AsyncOpenAI(
             api_key=settings.openai_api_key.get_secret_value(),
             base_url=settings.openai_base_url,
@@ -178,6 +183,7 @@ class FiscalOrchestratorAgent:
 
         history.append({"role": "user", "content": clean_text})
         tool_executions: list[dict[str, Any]] = []
+        fiscal_candidates: list[dict[str, Any]] = []
 
         # 4. Loop determinístico de Tool Calling
         for _ in range(self._max_tool_rounds):
@@ -214,6 +220,7 @@ class FiscalOrchestratorAgent:
                     in_scope=True,
                     pii_redacted_count=sanitized.redacted_count,
                     tool_executions=tool_executions,
+                    fiscal_candidates=fiscal_candidates,
                 )
 
             # Registra a intenção de chamada de ferramenta no histórico
@@ -242,6 +249,11 @@ class FiscalOrchestratorAgent:
                         tool_executions=tool_executions,
                     )
                 tool_executions.append({"tool": fn_name, "output": tool_output})
+                if (
+                    fn_name == "buscar_enquadramento_fiscal"
+                    and "erro_execucao" not in tool_output
+                ):
+                    fiscal_candidates = self._build_ui_candidates(tool_output)
 
                 history.append(
                     {
@@ -261,7 +273,50 @@ class FiscalOrchestratorAgent:
             in_scope=True,
             pii_redacted_count=sanitized.redacted_count,
             tool_executions=tool_executions,
+            fiscal_candidates=fiscal_candidates,
         )
+
+    @staticmethod
+    def _build_ui_candidates(tool_output: dict[str, Any]) -> list[dict[str, Any]]:
+        regime = tool_output.get("regime")
+        cclasstrib_list = tool_output.get("candidatos_cclasstrib", [])
+        default_ct = cclasstrib_list[0] if cclasstrib_list else {}
+        chips: list[dict[str, Any]] = []
+
+        if regime == "SIMPLES_NACIONAL":
+            for item in tool_output.get("candidatos_atividade_sn", []):
+                ct_code = default_ct.get("codigo", "000001")
+                chips.append(
+                    {
+                        "label": f"cAtivSN {item['codigo']} • cClassTrib {ct_code}",
+                        "description": item["descricao"],
+                        "confirmation_prompt": (
+                            f"Confirmo o enquadramento no Simples Nacional: "
+                            f"cAtivSN {item['codigo']} ({item['descricao']}) e "
+                            f"cClassTrib {ct_code}. Pode prosseguir com a simulação."
+                        ),
+                    }
+                )
+        else:
+            for item in tool_output.get("candidatos_item", []):
+                ct_code = default_ct.get("codigo", "000001")
+                cst_code = default_ct.get("cst", "000")
+                code_type = item.get("code_type", "NBS")
+                chips.append(
+                    {
+                        "label": (
+                            f"{code_type} {item['codigo']} • CST {cst_code} "
+                            f"• cClassTrib {ct_code}"
+                        ),
+                        "description": item["descricao"],
+                        "confirmation_prompt": (
+                            f"Confirmo o enquadramento no Regime Regular: "
+                            f"{code_type} {item['codigo']} ({item['descricao']}), "
+                            f"CST {cst_code} e cClassTrib {ct_code}. Pode simular."
+                        ),
+                    }
+                )
+        return chips
 
     async def _execute_tool(self, fn_name: str, raw_arguments: str) -> dict[str, Any]:
         try:
@@ -290,6 +345,14 @@ class FiscalOrchestratorAgent:
                 atividades = await self._rfb.listar_atividades_simples(data_vigencia)
                 await self._cache.set_fiscal_table(cache_key, atividades)
                 return {"fonte": "rfb_api", "atividades": atividades[:20]}
+
+            if fn_name == "buscar_enquadramento_fiscal":
+                return await self._catalog.buscar_enquadramento(
+                    descricao_operacao=str(args.get("descricao_operacao", "")),
+                    regime=args.get("regime", "REGIME_REGULAR"),
+                    tipo_item=args.get("tipo_item"),
+                    data_vigencia=str(args.get("data_vigencia") or "2027-01-01"),
+                )
 
             return {"erro": f"Ferramenta desconhecida: {fn_name}"}
         except (ValueError, RFBValidationError) as exc:

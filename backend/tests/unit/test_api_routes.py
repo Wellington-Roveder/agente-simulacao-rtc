@@ -41,11 +41,23 @@ def test_chat_endpoint_returns_agent_response() -> None:
     app = create_app()
     mock_agent = AsyncMock()
     mock_agent.process_message.return_value = AgentResponse(
-        reply="CBS calculada: R$ 35,20.",
+        reply="Tabela de enquadramento fiscal.",
         session_id="a" * 32,
         in_scope=True,
         pii_redacted_count=1,
-        tool_executions=[{"tool": "simular_regime_regular", "output": {"objetos": []}}],
+        tool_executions=[
+            {
+                "tool": "buscar_enquadramento_fiscal",
+                "output": {"regime": "REGIME_REGULAR"},
+            }
+        ],
+        fiscal_candidates=[
+            {
+                "label": "NBS 122011200 • CST 200 • cClassTrib 200028",
+                "description": "Educação online",
+                "confirmation_prompt": "Confirmo o enquadramento.",
+            }
+        ],
     )
 
     mock_cache = AsyncMock()
@@ -62,7 +74,16 @@ def test_chat_endpoint_returns_agent_response() -> None:
     data = resp.json()
     assert data["session_id"] == "a" * 32
     assert data["pii_redacted_count"] == 1
-    assert data["tools_used"] == [{"tool": "simular_regime_regular", "status": "ok"}]
+    assert data["tools_used"] == [
+        {"tool": "buscar_enquadramento_fiscal", "status": "ok"}
+    ]
+    assert data["fiscal_candidates"] == [
+        {
+            "label": "NBS 122011200 • CST 200 • cClassTrib 200028",
+            "description": "Educação online",
+            "confirmation_prompt": "Confirmo o enquadramento.",
+        }
+    ]
 
 
 def test_chat_endpoint_reuses_only_an_existing_session() -> None:

@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
@@ -34,6 +34,7 @@ class ChatResponse(BaseModel):
     in_scope: bool
     pii_redacted_count: int
     tools_used: list[ToolExecutionSummary] = Field(default_factory=list)
+    fiscal_candidates: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class DanfseGenerateRequest(BaseModel):
@@ -141,6 +142,7 @@ async def chat_endpoint(
         in_scope=result.in_scope,
         pii_redacted_count=result.pii_redacted_count,
         tools_used=summaries,
+        fiscal_candidates=result.fiscal_candidates,
     )
 
 
