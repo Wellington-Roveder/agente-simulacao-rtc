@@ -45,6 +45,7 @@ class SemanticRouter:
         self._embedder: EmbeddingProvider | None = embedder
         self._scope_threshold = scope_threshold
         self._anchor_matrix: np.ndarray | None = None
+        self._catalog_matrices: dict[str, tuple[int, np.ndarray]] = {}
 
     def _get_embedder(self) -> EmbeddingProvider:
         if self._embedder is None:
@@ -85,18 +86,28 @@ class SemanticRouter:
         query: str,
         catalog: list[dict[str, str]],
         top_k: int = 3,
+        cache_key: str | None = None,
     ) -> list[SemanticMatch]:
         """
-        Ranqueia itens de um catálogo fiscal (ex.: NBS ou atividades SN)
+        Ranqueia itens de um catálogo fiscal (NBS, NCM, cClassTrib ou atividades SN)
         esperando chaves 'code' e 'description' em cada item.
         """
         if not catalog or not query.strip():
             return []
 
-        descriptions = [item["description"] for item in catalog]
-        doc_matrix = self._encode(descriptions)
-        query_vec = self._encode([query.strip()])[0]
+        if (
+            cache_key
+            and cache_key in self._catalog_matrices
+            and self._catalog_matrices[cache_key][0] == len(catalog)
+        ):
+            doc_matrix = self._catalog_matrices[cache_key][1]
+        else:
+            descriptions = [item["description"] for item in catalog]
+            doc_matrix = self._encode(descriptions)
+            if cache_key:
+                self._catalog_matrices[cache_key] = (len(catalog), doc_matrix)
 
+        query_vec = self._encode([query.strip()])[0]
         scores = doc_matrix @ query_vec
         top_indices = np.argsort(scores)[::-1][:top_k]
 

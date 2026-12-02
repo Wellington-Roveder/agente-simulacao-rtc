@@ -1,6 +1,8 @@
 "use client";
 
 import { FormEvent, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   ChatResponse,
   generateDanfsePdf,
@@ -9,6 +11,12 @@ import {
   ToolExecutionSummary,
 } from "@/lib/api";
 
+export interface FiscalCandidate {
+  label: string;
+  description: string;
+  confirmation_prompt: string;
+}
+
 interface MessageItem {
   id: string;
   role: "user" | "assistant";
@@ -16,9 +24,15 @@ interface MessageItem {
   piiRedacted?: number;
   inScope?: boolean;
   toolsUsed?: ToolExecutionSummary[];
+  fiscalCandidates?: FiscalCandidate[];
 }
 
+type ChatResponseWithCandidates = ChatResponse & {
+  fiscal_candidates?: FiscalCandidate[];
+};
+
 const SAMPLE_PROMPTS = [
+  "Quero simular uma venda de curso online de R$ 1.200,00 no Regime Regular em São Paulo/SP (IBGE 3550308) na data 2027-03-10.",
   "Simule uma venda de curso online (NBS 122011200, CST 200, cClassTrib 200028) de R$ 1.200,00 no Regime Regular em São Paulo/SP (IBGE 3550308) na data 2027-03-10.",
   "Quero simular uma prestação de serviço de R$ 850,00 no Simples Nacional (CRT 1, atividade 01, cClassTrib 000001) em 2027-03-15.",
   "Simule curso de R$ 500,00 no Regime Regular em SP para o CPF 123.456.789-00 e email cliente@teste.com.",
@@ -52,7 +66,10 @@ export default function HomePage() {
     setLoading(true);
 
     try {
-      const res: ChatResponse = await sendChatMessage(query, sessionId);
+      const res = (await sendChatMessage(
+        query,
+        sessionId
+      )) as ChatResponseWithCandidates;
       setSessionId(res.session_id);
       setMessages((prev) => [
         ...prev,
@@ -63,10 +80,15 @@ export default function HomePage() {
           piiRedacted: res.pii_redacted_count,
           inScope: res.in_scope,
           toolsUsed: res.tools_used,
+          fiscalCandidates: res.fiscal_candidates,
         },
       ]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Erro inesperado ao consultar o agente.");
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Erro inesperado ao consultar o agente."
+      );
     } finally {
       setLoading(false);
     }
@@ -95,13 +117,17 @@ export default function HomePage() {
       const res = await generateDanfsePdf(xmlInput.trim(), true);
       setDanfseUrl(getDanfseDownloadUrl(res.download_url));
     } catch (err) {
-      setDanfseError(err instanceof Error ? err.message : "Falha ao gerar PDF.");
+      setDanfseError(
+        err instanceof Error ? err.message : "Falha ao gerar PDF."
+      );
     } finally {
       setDanfseLoading(false);
     }
   }
 
-  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
+  const lastAssistant = [...messages]
+    .reverse()
+    .find((m) => m.role === "assistant");
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
@@ -113,7 +139,8 @@ export default function HomePage() {
               Agente de Simulação Tributária — RTC (LC 214/2025)
             </h1>
             <p className="text-xs text-slate-400">
-              Orquestração Determinística • Motores Oficiais RFB (CBS, IBS, IS & DANFSe)
+              Orquestração Determinística • Motores Oficiais RFB (CBS, IBS, IS &
+              DANFSe)
             </p>
           </div>
           <span className="inline-flex items-center rounded-md bg-amber-500/10 border border-amber-500/30 px-3 py-1 text-xs text-amber-300">
@@ -129,7 +156,9 @@ export default function HomePage() {
           <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
             <span className="text-xs font-medium text-slate-300">
               Sessão Efêmera (Redis TTL):{" "}
-              <code className="text-emerald-400">{sessionId ? sessionId.slice(0, 12) : "nova"}</code>
+              <code className="text-emerald-400">
+                {sessionId ? sessionId.slice(0, 12) : "nova"}
+              </code>
             </span>
             <button
               type="button"
@@ -145,8 +174,8 @@ export default function HomePage() {
             {messages.length === 0 && (
               <div className="space-y-3 py-6">
                 <p className="text-sm text-slate-400">
-                  Descreva uma operação comercial ou de serviço para simular CBS, IBS e Imposto
-                  Seletivo, ou teste um dos cenários abaixo:
+                  Descreva uma operação comercial ou de serviço para simular
+                  CBS, IBS e Imposto Seletivo, ou teste um dos cenários abaixo:
                 </p>
                 <div className="space-y-2">
                   {SAMPLE_PROMPTS.map((sample, idx) => (
@@ -163,7 +192,7 @@ export default function HomePage() {
               </div>
             )}
 
-            {messages.map((msg) => (
+            {messages.map((msg, idx) => (
               <div
                 key={msg.id}
                 className={`flex flex-col ${
@@ -171,22 +200,116 @@ export default function HomePage() {
                 }`}
               >
                 <div
-                  className={`max-w-[88%] rounded-xl px-4 py-3 text-sm whitespace-pre-wrap ${
+                  className={`max-w-[88%] rounded-xl px-4 py-3 text-sm ${
                     msg.role === "user"
-                      ? "bg-emerald-600 text-white"
+                      ? "bg-emerald-600 text-white whitespace-pre-wrap"
                       : "bg-slate-800 text-slate-100 border border-slate-700"
                   }`}
                 >
-                  {msg.content}
+                  {msg.role === "user" ? (
+                    msg.content
+                  ) : (
+                    <ReactMarkdown
+                      remarkPlugins={[remarkGfm]}
+                      components={{
+                        table: ({ children }) => (
+                          <div className="my-2.5 overflow-x-auto rounded-lg border border-slate-700">
+                            <table className="min-w-full divide-y divide-slate-700 text-xs">
+                              {children}
+                            </table>
+                          </div>
+                        ),
+                        thead: ({ children }) => (
+                          <thead className="bg-slate-900/90">{children}</thead>
+                        ),
+                        th: ({ children }) => (
+                          <th className="px-3 py-2 text-left font-semibold text-emerald-300">
+                            {children}
+                          </th>
+                        ),
+                        td: ({ children }) => (
+                          <td className="px-3 py-2 border-t border-slate-700/70 text-slate-200 align-top">
+                            {children}
+                          </td>
+                        ),
+                        ul: ({ children }) => (
+                          <ul className="list-disc pl-5 my-1.5 space-y-1">
+                            {children}
+                          </ul>
+                        ),
+                        ol: ({ children }) => (
+                          <ol className="list-decimal pl-5 my-1.5 space-y-1">
+                            {children}
+                          </ol>
+                        ),
+                        strong: ({ children }) => (
+                          <strong className="font-semibold text-emerald-300">
+                            {children}
+                          </strong>
+                        ),
+                        code: ({ children }) => (
+                          <code className="px-1.5 py-0.5 rounded bg-slate-900 text-emerald-300 font-mono text-xs">
+                            {children}
+                          </code>
+                        ),
+                        blockquote: ({ children }) => (
+                          <blockquote className="my-2 border-l-2 border-amber-400 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200 rounded-r">
+                            {children}
+                          </blockquote>
+                        ),
+                        p: ({ children }) => (
+                          <p className="mb-2 last:mb-0 leading-relaxed">
+                            {children}
+                          </p>
+                        ),
+                      }}
+                    >
+                      {msg.content}
+                    </ReactMarkdown>
+                  )}
                 </div>
+
+                {/* Ações Rápidas de Confirmação (Human-in-the-Loop) */}
+                {msg.role === "assistant" &&
+                  idx === messages.length - 1 &&
+                  msg.fiscalCandidates &&
+                  msg.fiscalCandidates.length > 0 && (
+                    <div className="mt-2 max-w-[88%] w-full space-y-1.5">
+                      <p className="text-[11px] font-medium text-amber-300">
+                        Selecione o enquadramento oficial para confirmar o
+                        cálculo:
+                      </p>
+                      <div className="flex flex-col gap-1.5">
+                        {msg.fiscalCandidates.map((cand, cIdx) => (
+                          <button
+                            key={cIdx}
+                            type="button"
+                            disabled={loading}
+                            onClick={() =>
+                              void handleSend(cand.confirmation_prompt)
+                            }
+                            className="text-left p-2.5 rounded-lg bg-slate-900 hover:bg-emerald-950/60 border border-emerald-500/40 hover:border-emerald-400 transition disabled:opacity-50"
+                          >
+                            <div className="text-xs font-mono font-semibold text-emerald-300">
+                              Confirmar {cand.label}
+                            </div>
+                            <div className="text-[11px] text-slate-300 line-clamp-2 mt-0.5">
+                              {cand.description}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                 {msg.role === "assistant" && (
                   <div className="flex flex-wrap gap-2 mt-1.5 text-[11px]">
-                    {typeof msg.piiRedacted === "number" && msg.piiRedacted > 0 && (
-                      <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
-                        LGPD: {msg.piiRedacted} dado(s) mascarado(s)
-                      </span>
-                    )}
+                    {typeof msg.piiRedacted === "number" &&
+                      msg.piiRedacted > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                          LGPD: {msg.piiRedacted} dado(s) mascarado(s)
+                        </span>
+                      )}
                     {msg.inScope === false && (
                       <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">
                         Bloqueado pelo Gatekeeper Semântico
@@ -219,7 +342,10 @@ export default function HomePage() {
           </div>
 
           {/* Formulário de Envio */}
-          <form onSubmit={handleFormSubmit} className="p-3 border-t border-slate-800 flex gap-2">
+          <form
+            onSubmit={handleFormSubmit}
+            className="p-3 border-t border-slate-800 flex gap-2"
+          >
             <input
               type="text"
               value={input}
@@ -249,7 +375,9 @@ export default function HomePage() {
                 <div className="bg-slate-950 p-3 rounded-lg border border-slate-800">
                   <dt className="text-slate-400">Escopo Tributário</dt>
                   <dd className="mt-1 font-medium text-emerald-400">
-                    {lastAssistant.inScope ? "Validado (MiniLM-L12)" : "Fora de Escopo"}
+                    {lastAssistant.inScope
+                      ? "Validado (MiniLM-L12)"
+                      : "Fora de Escopo"}
                   </dd>
                 </div>
                 <div className="bg-slate-950 p-3 rounded-lg border border-slate-800">
@@ -261,16 +389,20 @@ export default function HomePage() {
                 <div className="col-span-2 bg-slate-950 p-3 rounded-lg border border-slate-800">
                   <dt className="text-slate-400">Motores RFB Acionados</dt>
                   <dd className="mt-1 font-mono text-slate-200">
-                    {lastAssistant.toolsUsed && lastAssistant.toolsUsed.length > 0
-                      ? lastAssistant.toolsUsed.map((t) => `${t.tool} [${t.status}]`).join(", ")
+                    {lastAssistant.toolsUsed &&
+                    lastAssistant.toolsUsed.length > 0
+                      ? lastAssistant.toolsUsed
+                          .map((t) => `${t.tool} [${t.status}]`)
+                          .join(", ")
                       : "Nenhum cálculo executado nesta rodada"}
                   </dd>
                 </div>
               </dl>
             ) : (
               <p className="text-xs text-slate-400">
-                Envie uma simulação no chat para inspecionar o roteamento semântico, a
-                anonimização LGPD e as chamadas aos contêineres da Receita Federal.
+                Envie uma simulação no chat para inspecionar o roteamento
+                semântico, a anonimização LGPD e as chamadas aos contêineres da
+                Receita Federal.
               </p>
             )}
           </div>

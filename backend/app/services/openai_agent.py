@@ -23,10 +23,11 @@ logger = logging.getLogger(__name__)
 _SYSTEM_PROMPT = """
 Você é um assistente especialista na Reforma Tributária do Consumo do Brasil (LC 214/2025: CBS, IBS e Imposto Seletivo).
 REGRAS ESTRITAS:
-1. NUNCA calcule tributos, alíquotas ou valores por conta própria. Sempre utilize as ferramentas oficiais disponíveis.
-2. Se faltarem dados obrigatórios para a simulação (ex.: regime tributário, valor da operação, município/UF no Regime Regular, ou data/cClassTrib no Simples Nacional), peça ao usuário de forma objetiva antes de chamar a calculadora.
-3. Ao apresentar o resultado, destaque os valores oficiais retornados pelo motor da Receita Federal e alerte caso algum item retorne estado INCONSISTENCIA_ENTRADA ou NAO_CALCULADO. 
-4. Lembre sempre que os números têm caráter exclusivamente simulatório.
+1. NUNCA calcule tributos, alíquotas ou valores por conta própria, e NUNCA invente códigos fiscais (NBS, NCM, CST, cClassTrib ou cAtivSN).
+2. Se o usuário descrever uma operação sem informar os códigos fiscais obrigatórios, chame primeiro a ferramenta `buscar_enquadramento_fiscal`.
+3. Ao receber os candidatos de `buscar_enquadramento_fiscal`, apresente os 3 melhores resultados em tabela Markdown (Código, Tipo/CST, Descrição Oficial) e PARE imediatamente: exija que o usuário confirme explicitamente qual código deseja usar antes de chamar `simular_regime_regular` ou `simular_simples_nacional`.
+4. Inclua sempre a ressalva: "O enquadramento tributário definitivo requer validação contábil e fiscal; esta simulação não possui validade jurídica."
+5. Se ainda faltarem dados obrigatórios para o cálculo (regime tributário, valor da operação, município/UF no Regime Regular ou data), peça objetivamente ao usuário.
 """.strip()  # noqa: E501
 
 _OFF_TOPIC_REPLY = (
@@ -78,6 +79,41 @@ _TOOLS: list[ChatCompletionToolParam] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "buscar_enquadramento_fiscal",
+            "description": (
+                "Busca no catálogo oficial da Receita Federal (NBS, NCM, CST/cClassTrib "  # noqa: E501
+                "e atividades do Simples Nacional) os 3 códigos mais próximos da "
+                "descrição da operação informada pelo usuário."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "descricao_operacao": {
+                        "type": "string",
+                        "description": "Descrição do serviço ou mercadoria (ex: 'venda de curso online')",  # noqa: E501
+                    },
+                    "regime": {
+                        "type": "string",
+                        "enum": ["REGIME_REGULAR", "SIMPLES_NACIONAL"],
+                        "description": "Regime tributário informado pelo usuário",
+                    },
+                    "tipo_item": {
+                        "type": "string",
+                        "enum": ["SERVICO", "MERCADORIA"],
+                        "description": "Tipo da operação no Regime Regular",
+                    },
+                    "data_vigencia": {
+                        "type": "string",
+                        "description": "Data YYYY-MM-DD (padrão 2027-01-01 se não informada)",  # noqa: E501
+                    },
+                },
+                "required": ["descricao_operacao", "regime"],
+            },
+        },
+    },
 ]
 
 
@@ -88,6 +124,7 @@ class AgentResponse:
     in_scope: bool
     pii_redacted_count: int = 0
     tool_executions: list[dict[str, Any]] = field(default_factory=list)
+    fiscal_candidates: list[dict[str, Any]] = field(default_factory=list)
 
 
 class FiscalOrchestratorAgent:

@@ -79,3 +79,33 @@ class RFBFiscalClient:
         raise RFBUnavailableError(
             f"Serviço {service_label} indisponível (HTTP {response.status_code})."
         )
+
+    async def listar_nbs(self, data_vigencia: str) -> list[dict]:
+        url = f"{self._regular_url}/calculadora/dados-abertos/nbs/lista"
+        return await self._get_dados_abertos(url, data_vigencia, "nbs_lista")
+
+    async def listar_ncm(self, data_vigencia: str) -> list[dict]:
+        url = f"{self._regular_url}/calculadora/dados-abertos/ncm/vigentes"
+        return await self._get_dados_abertos(url, data_vigencia, "ncm_vigentes")
+
+    async def listar_situacoes_tributarias(self, data_vigencia: str) -> list[dict]:
+        url = (
+            f"{self._regular_url}/calculadora/dados-abertos/"
+            "situacoes-tributarias/cbs-ibs"
+        )
+        return await self._get_dados_abertos(
+            url, data_vigencia, "situacoes_tributarias_cbs_ibs"
+        )
+
+    async def _get_dados_abertos(
+        self, url: str, data_vigencia: str, service_label: str
+    ) -> list[dict]:
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            try:
+                response = await client.get(url, params={"data": data_vigencia})
+                self._raise_for_rfb_status(response, service_label)
+                return response.json()
+            except httpx.RequestError as exc:
+                raise RFBUnavailableError(
+                    f"Falha de rede ao consultar {service_label}."
+                ) from exc
