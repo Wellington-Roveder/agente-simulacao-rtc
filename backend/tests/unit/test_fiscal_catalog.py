@@ -9,7 +9,7 @@ from app.services.fiscal_catalog import (
     RegimeBusca,
     TipoItemBusca,
 )
-from app.services.semantic_router import SemanticRouter
+from app.services.semantic_router import SemanticMatch, SemanticRouter
 
 
 @pytest.mark.asyncio
@@ -187,3 +187,106 @@ async def test_catalog_search_returns_top_three_candidates(
         item["code_type"] == expected_item_type for item in result[expected_group]
     )
     assert len(result["candidatos_cclasstrib"]) == 3
+    if regime == "REGIME_REGULAR":
+        baseline = result["candidatos_cclasstrib"][0]
+        assert baseline["codigo"] == "000001"
+        assert baseline["cst"] == "000"
+        assert all(
+            (item["codigo"], item["cst"]) != ("000001", "000")
+            for item in result["candidatos_cclasstrib"][1:]
+        )
+
+
+@pytest.mark.asyncio
+async def test_regular_cclasstrib_always_starts_with_full_taxation() -> None:
+    cache = AsyncMock()
+    cache.get_fiscal_table.return_value = None
+    rfb = AsyncMock()
+    rfb.listar_situacoes_tributarias.return_value = [
+        {
+            "codigo": "810",
+            "descricao": "Prouni",
+            "classificacoesTributarias": [
+                {"codigo": "810001", "descricao": "Instituição de ensino"},
+            ],
+        },
+        {
+            "codigo": "800",
+            "descricao": "Zona Franca",
+            "classificacoesTributarias": [
+                {"codigo": "800001", "descricao": "Operação incentivada"},
+            ],
+        },
+        {
+            "codigo": "000",
+            "descricao": "Tributação integral",
+            "classificacoesTributarias": [
+                {"codigo": "000001", "descricao": "Tributação integral"},
+            ],
+        },
+    ]
+    rfb.listar_nbs.return_value = [
+        {"codigo": "122044000", "descricao": "Serviço de consultoria"}
+    ]
+    service = FiscalCatalogService(
+        rfb,
+        cache,
+        SemanticRouter(settings=Settings(), embedder=_CatalogEmbedder()),
+    )
+
+    result = await service.buscar_enquadramento(
+        "consultoria empresarial", regime="REGIME_REGULAR"
+    )
+
+    candidates = result["candidatos_cclasstrib"]
+    assert candidates[0]["codigo"] == "000001"
+    assert candidates[0]["cst"] == "000"
+    assert len(candidates) == 3
+    assert len({(item["cst"], item["codigo"]) for item in candidates}) == 3
+
+
+@pytest.mark.asyncio
+async def test_export_activity_is_penalized_without_export_terms() -> None:
+    class FixedRouter(SemanticRouter):
+        def rank_catalog(
+            self,
+            query: str,
+            catalog: list[dict[str, str]],
+            top_k: int = 3,
+            cache_key: str | None = None,
+        ) -> list[SemanticMatch]:
+            if cache_key and cache_key.startswith("atividades_sn:"):
+                return [
+                    SemanticMatch("03", "Exportação", 0.9, {"code_type": "cAtivSN"}),
+                    SemanticMatch(
+                        "01", "Mercado interno", 0.8, {"code_type": "cAtivSN"}
+                    ),
+                    SemanticMatch(
+                        "02", "Atividade geral", 0.7, {"code_type": "cAtivSN"}
+                    ),
+                ][:top_k]
+            return []
+
+    cache = AsyncMock()
+    cache.get_fiscal_table.return_value = None
+    rfb = AsyncMock()
+    rfb.listar_situacoes_tributarias.return_value = []
+    rfb.listar_atividades_simples.return_value = [
+        {"codigo": "03", "descricao": "Exportação"},
+        {"codigo": "01", "descricao": "Mercado interno"},
+        {"codigo": "02", "descricao": "Atividade geral"},
+    ]
+    service = FiscalCatalogService(rfb, cache, FixedRouter(settings=Settings()))
+
+    domestic = await service.buscar_enquadramento(
+        "venda no mercado interno", regime="SIMPLES_NACIONAL"
+    )
+    export = await service.buscar_enquadramento(
+        "exportação para o exterior", regime="SIMPLES_NACIONAL"
+    )
+
+    domestic_candidates = domestic["candidatos_atividade_sn"]
+    assert domestic_candidates[0]["codigo"] == "01"
+    assert domestic_candidates[2]["codigo"] == "03"
+    assert domestic_candidates[2]["similaridade"] == 0.6
+    assert export["candidatos_atividade_sn"][0]["codigo"] == "03"

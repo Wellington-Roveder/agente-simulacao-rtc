@@ -29,6 +29,11 @@ REGRAS ESTRITAS:
 3. Ao receber os candidatos de `buscar_enquadramento_fiscal`, apresente os 3 melhores resultados em tabela Markdown (Código, Tipo/CST, Descrição Oficial) e PARE imediatamente: exija que o usuário confirme explicitamente qual código deseja usar antes de chamar `simular_regime_regular` ou `simular_simples_nacional`.
 4. Inclua sempre a ressalva: "O enquadramento tributário definitivo requer validação contábil e fiscal; esta simulação não possui validade jurídica."
 5. Se ainda faltarem dados obrigatórios para o cálculo (regime tributário, valor da operação, município/UF no Regime Regular ou data), peça objetivamente ao usuário.
+6. No Simples Nacional (NT 2026.005), antes de chamar
+   `simular_simples_nacional`, peça `pCBSSN` e `pIBSSN` em percentuais (%) caso o
+   usuário ainda não os tenha informado. Explique que esses percentuais efetivos
+   vêm da faixa de receita bruta da empresa (RBT12 / PGDAS-D); nunca estime ou
+   calcule esses valores.
 """.strip()  # noqa: E501
 
 _OFF_TOPIC_REPLY = (
@@ -280,10 +285,10 @@ class FiscalOrchestratorAgent:
     def _build_ui_candidates(tool_output: dict[str, Any]) -> list[dict[str, Any]]:
         regime = tool_output.get("regime")
         cclasstrib_list = tool_output.get("candidatos_cclasstrib", [])
-        default_ct = cclasstrib_list[0] if cclasstrib_list else {}
         chips: list[dict[str, Any]] = []
 
         if regime == "SIMPLES_NACIONAL":
+            default_ct = cclasstrib_list[0] if cclasstrib_list else {}
             for item in tool_output.get("candidatos_atividade_sn", []):
                 ct_code = default_ct.get("codigo", "000001")
                 chips.append(
@@ -298,21 +303,51 @@ class FiscalOrchestratorAgent:
                     }
                 )
         else:
-            for item in tool_output.get("candidatos_item", []):
-                ct_code = default_ct.get("codigo", "000001")
-                cst_code = default_ct.get("cst", "000")
+            items = tool_output.get("candidatos_item", [])
+            classifications = cclasstrib_list[:3] or [
+                {
+                    "codigo": "000001",
+                    "cst": "000",
+                    "cst_descricao": "Tributação integral",
+                }
+            ]
+            combinations = [(items[0], ct) for ct in classifications] if items else []
+            if len(items) > 1:
+                combinations.append((items[1], classifications[0]))
+
+            for item, classification in combinations[:4]:
+                ct_code = classification.get("codigo", "000001")
+                cst_code = classification.get("cst", "000")
                 code_type = item.get("code_type", "NBS")
+                cst_description = classification.get("cst_descricao", "")
+                classification_description = classification.get("descricao", "")
+                if cst_code == "000":
+                    tax_type = "Tributação integral"
+                elif "reduzid" in (
+                    cst_description + classification_description
+                ).casefold():
+                    tax_type = "Alíquota reduzida"
+                else:
+                    tax_type = cst_description or "Tributação conforme classificação"
                 chips.append(
                     {
                         "label": (
                             f"{code_type} {item['codigo']} • CST {cst_code} "
                             f"• cClassTrib {ct_code}"
                         ),
-                        "description": item["descricao"],
+                        "description": (
+                            f"{tax_type} • {item['descricao']}"
+                            + (
+                                f" • {classification_description}"
+                                if classification_description
+                                else ""
+                            )
+                        ),
                         "confirmation_prompt": (
                             f"Confirmo o enquadramento no Regime Regular: "
                             f"{code_type} {item['codigo']} ({item['descricao']}), "
-                            f"CST {cst_code} e cClassTrib {ct_code}. Pode simular."
+                            f"CST {cst_code} ({tax_type}) e cClassTrib {ct_code}. "
+                            "Pode simular."
                         ),
                     }
                 )
