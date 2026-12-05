@@ -13,7 +13,18 @@ from app.schemas.fiscal import (
     ObjetoCalculadoRFB,
     ResultadoObservabilidadeRFB,
 )
-from app.services.openai_agent import FiscalOrchestratorAgent
+from app.services.openai_agent import _TOOLS, FiscalOrchestratorAgent
+
+
+def test_simples_effective_rates_are_required_in_json_schema() -> None:
+    tool_schema = next(
+        tool["function"]["parameters"]
+        for tool in _TOOLS
+        if tool["function"]["name"] == "simular_simples_nacional"
+    )
+    required = tool_schema["$defs"]["ItemSimplesInput"]["required"]
+
+    assert {"pIBSSN", "pCBSSN"} <= set(required)
 
 
 def _make_text_completion(content: str) -> SimpleNamespace:
@@ -264,7 +275,13 @@ async def test_execute_tool_validates_simples_and_arguments() -> None:
     )
     arguments = {
         "data": "2027-03-10",
-        "itens": [{"baseCalculo": "100.00"}],
+        "itens": [
+            {
+                "baseCalculo": "100.00",
+                "pIBSSN": "0.10",
+                "pCBSSN": "0.90",
+            }
+        ],
     }
 
     result = await agent._execute_tool(
@@ -300,7 +317,18 @@ async def test_execute_tool_translates_rfb_validation_error() -> None:
 
     result = await agent._execute_tool(
         "simular_simples_nacional",
-        json.dumps({"data": "2027-03-10", "itens": [{"baseCalculo": "100.00"}]}),
+        json.dumps(
+            {
+                "data": "2027-03-10",
+                "itens": [
+                    {
+                        "baseCalculo": "100.00",
+                        "pIBSSN": "0.10",
+                        "pCBSSN": "0.90",
+                    }
+                ],
+            }
+        ),
     )
 
     assert result == {"erro_execucao": "entrada"}

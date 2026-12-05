@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from app.core.config import Settings
 from app.services.semantic_router import SemanticRouter
@@ -68,6 +69,29 @@ def test_rank_catalog_returns_best_fiscal_match_first() -> None:
     assert matches[0].code == "122011200"
     assert matches[0].metadata["cst"] == "200"
     assert matches[0].score > matches[1].score
+
+
+def test_rank_catalog_combines_cosine_and_normalized_lexical_overlap() -> None:
+    class HybridEmbedder:
+        def embed(self, documents: list[str]) -> list[np.ndarray]:
+            vectors = {
+                "curso online": np.array([1.0, 0.0], dtype=np.float32),
+                "serviço genérico": np.array([1.0, 0.0], dtype=np.float32),
+                "curso online avançado": np.array([0.8, 0.6], dtype=np.float32),
+            }
+            return [vectors[document.casefold()] for document in documents]
+
+    router = SemanticRouter(settings=Settings(), embedder=HybridEmbedder())
+    catalog = [
+        {"code": "01", "description": "Serviço genérico"},
+        {"code": "02", "description": "Curso online avançado"},
+    ]
+
+    matches = router.rank_catalog("curso online", catalog, top_k=2)
+
+    assert [match.code for match in matches] == ["02", "01"]
+    assert matches[0].score == pytest.approx(0.76)
+    assert matches[1].score == pytest.approx(0.7)
 
 
 def test_rank_catalog_reuses_cached_embeddings_for_same_catalog_size() -> None:

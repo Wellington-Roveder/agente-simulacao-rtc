@@ -1,3 +1,5 @@
+import re
+import unicodedata
 from typing import Any, Literal
 
 from app.services.cache_service import CacheService
@@ -6,6 +8,7 @@ from app.services.semantic_router import SemanticMatch, SemanticRouter
 
 RegimeBusca = Literal["REGIME_REGULAR", "SIMPLES_NACIONAL"]
 TipoItemBusca = Literal["SERVICO", "MERCADORIA"]
+_EXPORT_ACTIVITY_PENALTY = 0.3
 
 
 class FiscalCatalogService:
@@ -129,6 +132,52 @@ class FiscalCatalogService:
             for m in matches
         ]
 
+    @staticmethod
+    def _regular_cclasstrib_candidates(
+        ranked: list[SemanticMatch],
+    ) -> list[SemanticMatch]:
+        baseline = next(
+            (
+                match
+                for match in ranked
+                if match.code == "000001" and match.metadata.get("cst") == "000"
+            ),
+            SemanticMatch(
+                code="000001",
+                description="Tributação integral",
+                score=0.0,
+                metadata={
+                    "code_type": "cClassTrib",
+                    "cst": "000",
+                    "cst_descricao": "Tributação integral",
+                },
+            ),
+        )
+        candidates = [baseline]
+        seen = {(baseline.code, baseline.metadata.get("cst", ""))}
+        for match in ranked:
+            identity = (match.code, match.metadata.get("cst", ""))
+            if identity in seen:
+                continue
+            seen.add(identity)
+            candidates.append(match)
+            if len(candidates) == 3:
+                break
+        return candidates
+
+    @staticmethod
+    def _mentions_export(description: str) -> bool:
+        normalized = "".join(
+            char
+            for char in unicodedata.normalize("NFD", description.casefold())
+            if not unicodedata.combining(char)
+        )
+        tokens = re.findall(r"\w+", normalized)
+        return bool(
+            {"exportacao", "exterior"} & set(tokens)
+            or "comercial exportadora" in " ".join(tokens)
+        )
+
     async def buscar_enquadramento(
         self,
         descricao_operacao: str,
@@ -137,27 +186,51 @@ class FiscalCatalogService:
         data_vigencia: str = "2027-01-01",
     ) -> dict[str, Any]:
         cclasstrib_cat = await self._get_or_fetch_cclasstrib(data_vigencia)
-        top_cclasstrib = self._router.rank_catalog(
-            descricao_operacao,
-            cclasstrib_cat,
-            top_k=3,
-            cache_key=f"cclasstrib:{data_vigencia}",
-        )
 
         if regime == "SIMPLES_NACIONAL":
+            top_cclasstrib = self._router.rank_catalog(
+                descricao_operacao,
+                cclasstrib_cat,
+                top_k=3,
+                cache_key=f"cclasstrib:{data_vigencia}",
+            )
             sn_cat = await self._get_or_fetch_atividades_sn(data_vigencia)
-            top_sn = self._router.rank_catalog(
+            ranked_sn = self._router.rank_catalog(
                 descricao_operacao,
                 sn_cat,
-                top_k=3,
+                top_k=len(sn_cat),
                 cache_key=f"atividades_sn:{data_vigencia}",
             )
+            if not self._mentions_export(descricao_operacao):
+                ranked_sn = [
+                    SemanticMatch(
+                        code=match.code,
+                        description=match.description,
+                        score=match.score
+                        - (
+                            _EXPORT_ACTIVITY_PENALTY
+                            if match.code.zfill(2) == "03"
+                            else 0.0
+                        ),
+                        metadata=match.metadata,
+                    )
+                    for match in ranked_sn
+                ]
+            top_sn = sorted(ranked_sn, key=lambda match: match.score, reverse=True)[:3]
             return {
                 "regime": regime,
                 "data_vigencia": data_vigencia,
                 "candidatos_atividade_sn": self._serialize_matches(top_sn),
                 "candidatos_cclasstrib": self._serialize_matches(top_cclasstrib),
             }
+
+        ranked_cclasstrib = self._router.rank_catalog(
+            descricao_operacao,
+            cclasstrib_cat,
+            top_k=len(cclasstrib_cat),
+            cache_key=f"cclasstrib:{data_vigencia}",
+        )
+        top_cclasstrib = self._regular_cclasstrib_candidates(ranked_cclasstrib)
 
         # Regime Regular: busca NBS (serviço) ou NCM (mercadoria)
         if tipo_item == "MERCADORIA":

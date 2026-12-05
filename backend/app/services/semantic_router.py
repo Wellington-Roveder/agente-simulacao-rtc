@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -5,6 +6,8 @@ import numpy as np
 from fastembed import TextEmbedding
 
 from app.core.config import Settings
+
+_STOPWORDS = frozenset({"de", "da", "do", "em", "para", "com", "e", "a", "o"})
 
 _DOMAIN_ANCHORS: tuple[str, ...] = (
     "simular imposto reforma tributária CBS IBS imposto seletivo",
@@ -64,6 +67,14 @@ class SemanticRouter:
         matrix = np.asarray(raw, dtype=np.float32)
         return self._normalize(matrix)
 
+    @staticmethod
+    def _significant_tokens(text: str) -> set[str]:
+        return {
+            token
+            for token in re.findall(r"\w+", text.casefold())
+            if token not in _STOPWORDS
+        }
+
     def is_in_scope(self, query: str) -> tuple[bool, float]:
         """
         Verifica se a mensagem pertence ao domínio tributário da RTC.
@@ -108,7 +119,17 @@ class SemanticRouter:
                 self._catalog_matrices[cache_key] = (len(catalog), doc_matrix)
 
         query_vec = self._encode([query.strip()])[0]
-        scores = doc_matrix @ query_vec
+        cosine_scores = doc_matrix @ query_vec
+        query_tokens = self._significant_tokens(query)
+        lexical_scores_list = []
+        for item in catalog:
+            description_tokens = self._significant_tokens(item["description"])
+            union = query_tokens | description_tokens
+            lexical_scores_list.append(
+                len(query_tokens & description_tokens) / len(union) if union else 0.0
+            )
+        lexical_scores = np.asarray(lexical_scores_list, dtype=np.float32)
+        scores = 0.7 * cosine_scores + 0.3 * lexical_scores
         top_indices = np.argsort(scores)[::-1][:top_k]
 
         results: list[SemanticMatch] = []

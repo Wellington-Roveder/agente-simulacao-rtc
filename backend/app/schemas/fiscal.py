@@ -76,8 +76,8 @@ class ItemSimplesInput(BaseModel):
         ..., description="Decimal formatado como string (ex: '497.00')"
     )
     valorImpostoSeletivo: str = Field(default="0.00")
-    pIBSSN: str | None = Field(default=None, description="Alíquota efetiva IBS SN (%)")
-    pCBSSN: str | None = Field(default=None, description="Alíquota efetiva CBS SN (%)")
+    pIBSSN: str = Field(..., description="Alíquota efetiva IBS SN (%)")
+    pCBSSN: str = Field(..., description="Alíquota efetiva CBS SN (%)")
 
 
 class OperacaoSimplesInput(BaseModel):

@@ -67,7 +67,26 @@ async def test_human_in_the_loop_requires_confirmation_before_calculation() -> N
             }
             for index in range(3)
         ],
-        "candidatos_cclasstrib": [{"codigo": "200028", "cst": "200"}],
+        "candidatos_cclasstrib": [
+            {
+                "codigo": "000001",
+                "cst": "000",
+                "cst_descricao": "Tributação integral",
+                "descricao": "Tributação integral",
+            },
+            {
+                "codigo": "200028",
+                "cst": "200",
+                "cst_descricao": "Alíquota reduzida",
+                "descricao": "Redução de alíquota",
+            },
+            {
+                "codigo": "200029",
+                "cst": "200",
+                "cst_descricao": "Alíquota reduzida",
+                "descricao": "Redução específica",
+            },
+        ],
     }
     calculation_args = {
         "dhFatoGerador": "2027-03-10T10:00:00-03:00",
@@ -77,8 +96,8 @@ async def test_human_in_the_loop_requires_confirmation_before_calculation() -> N
             {
                 "numero": 1,
                 "nbs": "122011200",
-                "cst": "200",
-                "cClassTrib": "200028",
+                "cst": "000",
+                "cClassTrib": "000001",
                 "baseCalculo": 1000.0,
             }
         ],
@@ -132,7 +151,7 @@ async def test_human_in_the_loop_requires_confirmation_before_calculation() -> N
         data_vigencia="2027-01-01",
     )
     assert first_turn.fiscal_candidates == agent._build_ui_candidates(candidates)
-    assert len(first_turn.fiscal_candidates) == 3
+    assert len(first_turn.fiscal_candidates) == 4
     assert [entry["tool"] for entry in first_turn.tool_executions] == [
         "buscar_enquadramento_fiscal"
     ]
@@ -165,7 +184,26 @@ def test_build_ui_candidates_for_regular_and_simples_regimes() -> None:
                     "code_type": "NCM",
                 },
             ],
-            "candidatos_cclasstrib": [{"codigo": "200028", "cst": "200"}],
+            "candidatos_cclasstrib": [
+                {
+                    "codigo": "000001",
+                    "cst": "000",
+                    "cst_descricao": "Tributação integral",
+                    "descricao": "Tributação integral",
+                },
+                {
+                    "codigo": "200028",
+                    "cst": "200",
+                    "cst_descricao": "Alíquota reduzida",
+                    "descricao": "Redução de alíquota",
+                },
+                {
+                    "codigo": "200029",
+                    "cst": "200",
+                    "cst_descricao": "Alíquota reduzida",
+                    "descricao": "Redução específica",
+                },
+            ],
         }
     )
     simples = FiscalOrchestratorAgent._build_ui_candidates(
@@ -178,8 +216,13 @@ def test_build_ui_candidates_for_regular_and_simples_regimes() -> None:
         }
     )
 
-    assert regular[0]["label"] == "NBS 122011200 • CST 200 • cClassTrib 200028"
-    assert regular[1]["label"] == "NCM 02013000 • CST 200 • cClassTrib 200028"
+    assert len(regular) == 4
+    assert regular[0]["label"] == "NBS 122011200 • CST 000 • cClassTrib 000001"
+    assert regular[1]["label"] == "NBS 122011200 • CST 200 • cClassTrib 200028"
+    assert regular[2]["label"] == "NBS 122011200 • CST 200 • cClassTrib 200029"
+    assert regular[3]["label"] == "NCM 02013000 • CST 000 • cClassTrib 000001"
+    assert "Tributação integral" in regular[0]["description"]
+    assert "Alíquota reduzida" in regular[1]["description"]
     assert (
         "Confirmo o enquadramento no Regime Regular"
         in regular[0]["confirmation_prompt"]

@@ -91,7 +91,13 @@ async def test_calcular_simples_nacional_sends_payload_and_parses_response() -> 
     ).mock(return_value=httpx.Response(200, json={"objetos": [], "total": None}))
     payload = OperacaoSimplesInput(
         data="2027-03-10",
-        itens=[{"baseCalculo": "100.00"}],
+        itens=[
+            {
+                "baseCalculo": "100.00",
+                "pIBSSN": "0.10",
+                "pCBSSN": "0.90",
+            }
+        ],
     )
 
     resultado = await client.calcular_simples_nacional(payload)
