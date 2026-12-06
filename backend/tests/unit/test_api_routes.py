@@ -88,7 +88,7 @@ def test_chat_endpoint_returns_agent_response() -> None:
 
 def test_chat_endpoint_reuses_only_an_existing_session() -> None:
     app = create_app()
-    session_id = "12345678123456781234567812345678"
+    session_id = "12345678123446789234567812345678"
     mock_agent = AsyncMock()
     mock_agent.process_message.return_value = AgentResponse(
         reply="Continuação",

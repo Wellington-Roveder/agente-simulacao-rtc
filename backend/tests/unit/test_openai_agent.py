@@ -61,6 +61,7 @@ async def test_agent_blocks_offtopic_without_calling_llm() -> None:
     mock_cache.get_session.return_value = None
 
     mock_router = MagicMock()
+    mock_router.is_in_scope.return_value = (True, 0.9)
     mock_router.is_in_scope.return_value = (False, 0.12)
 
     agent = FiscalOrchestratorAgent(
@@ -116,7 +117,11 @@ async def test_agent_redacts_pii_and_executes_rfb_tool() -> None:
     )
 
     mock_cache = AsyncMock()
-    mock_cache.get_session.return_value = None
+    confirmation = "Confirmo o enquadramento no Regime Regular e pode simular."
+    mock_cache.get_session.return_value = {
+        "messages": [],
+        "fiscal_candidates": [{"confirmation_prompt": confirmation}],
+    }
 
     mock_router = MagicMock()
     mock_router.is_in_scope.return_value = (True, 0.89)
@@ -131,7 +136,8 @@ async def test_agent_redacts_pii_and_executes_rfb_tool() -> None:
 
     res = await agent.process_message(
         "sess-2",
-        "Simule curso de R$ 1000 no Regime Regular em SP para o CPF 123.456.789-00",
+        f"{confirmation} curso de R$ 1000 "
+        "em SP para o CPF 123.456.789-00",
     )
 
     assert res.in_scope is True
@@ -165,12 +171,14 @@ async def test_agent_limits_history_sent_to_llm() -> None:
             {"role": "user", "content": "recente"},
         ]
     }
+    mock_router = MagicMock()
+    mock_router.is_in_scope.return_value = (True, 0.9)
 
     agent = FiscalOrchestratorAgent(
         settings=Settings(max_history_messages=2),
         rfb_client=AsyncMock(),
         cache_service=mock_cache,
-        semantic_router=MagicMock(),
+        semantic_router=mock_router,
         openai_client=mock_llm,
     )
 
@@ -178,8 +186,8 @@ async def test_agent_limits_history_sent_to_llm() -> None:
 
     messages = mock_llm.chat.completions.create.call_args.kwargs["messages"]
     assert [message.get("content") for message in messages[1:]] == [
-        "recente",
-        "nova mensagem",
+        "<user_input>recente</user_input>",
+        "<user_input>nova mensagem</user_input>",
     ]
 
 
@@ -208,7 +216,11 @@ async def test_agent_stops_after_rfb_unavailable() -> None:
     mock_rfb = AsyncMock()
     mock_rfb.calcular_regime_regular.side_effect = RFBUnavailableError("sensitive")
     mock_cache = AsyncMock()
-    mock_cache.get_session.return_value = None
+    confirmation = "Confirmo o enquadramento no Regime Regular e pode simular."
+    mock_cache.get_session.return_value = {
+        "messages": [],
+        "fiscal_candidates": [{"confirmation_prompt": confirmation}],
+    }
     mock_router = MagicMock()
     mock_router.is_in_scope.return_value = (True, 0.9)
 
@@ -220,13 +232,57 @@ async def test_agent_stops_after_rfb_unavailable() -> None:
         openai_client=mock_llm,
     )
 
-    result = await agent.process_message("sess-4", "Simule esta operação.")
+    result = await agent.process_message(
+        "sess-4", confirmation
+    )
 
     assert result.reply == (
         "O motor da Receita Federal está temporariamente indisponível. "
         "Tente novamente mais tarde."
     )
     mock_llm.chat.completions.create.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_agent_fails_closed_without_matching_confirmation() -> None:
+    tool_args = {
+        "dhFatoGerador": "2027-03-10T10:00:00-03:00",
+        "municipio": 3550308,
+        "uf": "SP",
+        "itens": [
+            {
+                "numero": 1,
+                "nbs": "122011200",
+                "cst": "200",
+                "cClassTrib": "200028",
+                "baseCalculo": 1000.0,
+            }
+        ],
+    }
+    llm = MagicMock()
+    llm.chat.completions.create = AsyncMock(
+        return_value=_make_tool_completion(
+            "call-1", "simular_regime_regular", tool_args
+        )
+    )
+    rfb = AsyncMock()
+    cache = AsyncMock()
+    cache.get_session.return_value = {"messages": [], "fiscal_candidates": []}
+    router = MagicMock()
+    router.is_in_scope.return_value = (True, 0.9)
+    agent = FiscalOrchestratorAgent(
+        settings=Settings(),
+        rfb_client=rfb,
+        cache_service=cache,
+        semantic_router=router,
+        openai_client=llm,
+    )
+
+    result = await agent.process_message("sess-no-confirm", "Simule esta operação.")
+
+    assert "confirme explicitamente" in result.reply
+    assert result.tool_executions == []
+    rfb.calcular_regime_regular.assert_not_awaited()
 
 
 @pytest.mark.asyncio

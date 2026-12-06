@@ -1,11 +1,13 @@
+import re
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.config import Settings, get_settings
 from app.core.errors import RateLimitExceededError
+from app.core.security import validate_safe_xml
 from app.services.cache_service import CacheService
 from app.services.openai_agent import FiscalOrchestratorAgent
 from app.services.rfb_client import RFBFiscalClient
@@ -19,8 +21,30 @@ router = APIRouter(prefix="/api/v1")
 class ChatRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    message: str = Field(..., min_length=1, max_length=4000)
+    message: str = Field(..., min_length=1, max_length=1500)
     session_id: UUID | None = None
+
+    @field_validator("session_id", mode="before")
+    @classmethod
+    def require_uuid4(cls, value: Any) -> Any:
+        if value is None or isinstance(value, UUID):
+            if isinstance(value, UUID) and value.version != 4:
+                raise ValueError("session_id deve ser um UUIDv4.")
+            return value
+
+        if not isinstance(value, str):
+            return value
+        compact_uuid4 = re.fullmatch(
+            r"[0-9a-fA-F]{12}4[0-9a-fA-F]{3}[89aAbB][0-9a-fA-F]{15}", value
+        )
+        canonical_uuid4 = re.fullmatch(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-"
+            r"[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}",
+            value,
+        )
+        if not (compact_uuid4 or canonical_uuid4):
+            raise ValueError("session_id deve estar no formato UUIDv4.")
+        return value
 
 
 class ToolExecutionSummary(BaseModel):
@@ -159,8 +183,16 @@ async def gerar_danfse_endpoint(
     cache: Annotated[CacheService, Depends(get_cache_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> DanfseGenerateResponse:
+    try:
+        safe_xml = validate_safe_xml(body.xml_nfse)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
     pdf_bytes = await rfb_client.gerar_danfse_pdf(
-        xml_nfse=body.xml_nfse,
+        xml_nfse=safe_xml,
         canhoto=body.canhoto,
     )
     token = uuid4().hex

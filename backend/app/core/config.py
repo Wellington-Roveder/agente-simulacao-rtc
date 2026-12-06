@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import HttpUrl, SecretStr
+from pydantic import Field, HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -9,6 +9,9 @@ class Settings(BaseSettings):
     app_name: str = "Agente de Simulação Tributária - RTC"
     environment: str = "development"
     debug: bool = False
+    cors_allowed_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000"]
+    )
 
     # Provedor LLM (compatível com OpenAI, Groq ou Ollama local)
     openai_api_key: SecretStr = SecretStr("ollama-local")
@@ -34,6 +37,13 @@ class Settings(BaseSettings):
     embedding_model_name: str = (
         "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     )
+
+    @field_validator("cors_allowed_origins")
+    @classmethod
+    def validate_cors_allowed_origins(cls, origins: list[str]) -> list[str]:
+        if not origins or "*" in origins:
+            raise ValueError("CORS exige origens explícitas; '*' não é permitido.")
+        return origins
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),

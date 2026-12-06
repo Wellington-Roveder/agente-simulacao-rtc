@@ -23,10 +23,14 @@ class EstadoItemCalculo(StrEnum):
 
 
 class AliquotasNominaisInput(BaseModel):
-    cbs: float = Field(default=8.8, description="Alíquota nominal CBS (%)")
-    ibsEstadual: float = Field(default=0.05, description="Alíquota nominal IBS UF (%)")
+    cbs: float = Field(
+        default=8.8, ge=0, le=100, description="Alíquota nominal CBS (%)"
+    )
+    ibsEstadual: float = Field(
+        default=0.05, ge=0, le=100, description="Alíquota nominal IBS UF (%)"
+    )
     ibsMunicipal: float = Field(
-        default=0.05, description="Alíquota nominal IBS Mun (%)"
+        default=0.05, ge=0, le=100, description="Alíquota nominal IBS Mun (%)"
     )
 
 
@@ -42,7 +46,7 @@ class ItemRegimeGeralInput(BaseModel):
     cClassTrib: str = Field(
         ..., min_length=6, max_length=6, description="Classificação Tributária"
     )
-    baseCalculo: float = Field(..., gt=0)
+    baseCalculo: float = Field(..., gt=0, le=1_000_000_000)
     quantidade: float = Field(default=1.0, gt=0)
     unidade: str = Field(default="UN")
     aliquotasNominais: AliquotasNominaisInput = Field(
