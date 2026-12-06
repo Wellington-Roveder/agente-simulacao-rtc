@@ -211,6 +211,29 @@ export default function HomePage() {
                   ) : (
                     <ReactMarkdown
                       remarkPlugins={[remarkGfm]}
+                      disallowedElements={[
+                        "img",
+                        "iframe",
+                        "script",
+                        "object",
+                        "embed",
+                      ]}
+                      unwrapDisallowed={true}
+                      urlTransform={(url) => {
+                        try {
+                          const parsedUrl = new URL(url);
+                          if (
+                            parsedUrl.protocol === "https:" &&
+                            !parsedUrl.username &&
+                            !parsedUrl.password
+                          ) {
+                            return parsedUrl.toString();
+                          }
+                        } catch {
+                          return "";
+                        }
+                        return "";
+                      }}
                       components={{
                         table: ({ children }) => (
                           <div className="my-2.5 overflow-x-auto rounded-lg border border-slate-700">
@@ -350,6 +373,7 @@ export default function HomePage() {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              maxLength={1500}
               placeholder="Ex: Simule venda de mentoria de R$ 1.500 no Simples Nacional..."
               className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
             />

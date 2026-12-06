@@ -50,20 +50,30 @@ def create_app() -> FastAPI:
     )
 
     register_error_handlers(app)
+    security_headers = {
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+    }
 
     @app.middleware("http")
     async def limit_payload_size(request: Request, call_next: Callable) -> Response:
         content_length = request.headers.get("content-length")
         if content_length and int(content_length) > _MAX_BODY_BYTES:
-            return JSONResponse(
+            response = JSONResponse(
                 status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                 content={"detail": "Payload excede o limite máximo permitido."},
             )
-        return await call_next(request)
+        else:
+            response = await call_next(request)
+        for header, value in security_headers.items():
+            response.headers[header] = value
+        return response
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:3000"],
+        allow_origins=settings.cors_allowed_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

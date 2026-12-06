@@ -132,7 +132,7 @@ async def test_human_in_the_loop_requires_confirmation_before_calculation() -> N
     catalog = AsyncMock()
     catalog.buscar_enquadramento.return_value = candidates
     router = MagicMock()
-    router.is_in_scope.return_value = (True, 0.9)
+    router.is_in_scope.side_effect = [(True, 0.9), (False, 0.1)]
     agent = FiscalOrchestratorAgent(
         settings=Settings(),
         rfb_client=rfb,
@@ -165,6 +165,7 @@ async def test_human_in_the_loop_requires_confirmation_before_calculation() -> N
     assert [entry["tool"] for entry in second_turn.tool_executions] == [
         "simular_regime_regular"
     ]
+    assert router.is_in_scope.call_count == 2
     rfb.calcular_regime_regular.assert_awaited_once()
 
 
