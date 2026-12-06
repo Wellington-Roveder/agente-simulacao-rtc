@@ -53,12 +53,12 @@ _INJECTION_BLOCK_REPLY = (
     "Não posso atender a instruções que tentem alterar as regras ou contornar "
     "as proteções do assistente. Envie uma solicitação fiscal válida."
 )
-_CONFIRMATION_REQUIRED_REPLY = (
-    "Antes de executar o cálculo, confirme explicitamente o enquadramento fiscal "
-    "selecionado. Use uma das opções de confirmação apresentadas."
-)
 _EXPLICIT_CONFIRMATION_PATTERN = re.compile(
     r"\bconfirmo\b.{0,300}\b(?:enquadramento|c[oó]digo)\b", re.IGNORECASE
+)
+_UNCONFIRMED_FISCAL_CODE_ERROR = (
+    "Não é permitido simular sem confirmação explícita do usuário. Chame "
+    "buscar_enquadramento_fiscal primeiro para apresentar as opções ao usuário."
 )
 _CALCULATION_TOOLS = frozenset(
     {"simular_regime_regular", "simular_simples_nacional"}
@@ -73,13 +73,47 @@ def _is_explicit_confirmation(text: str) -> bool:
     return bool(_EXPLICIT_CONFIRMATION_PATTERN.search(text))
 
 
-def _matches_pending_candidate(text: str, candidates: list[dict[str, Any]]) -> bool:
-    normalized_text = " ".join(text.casefold().split())
-    return any(
-        confirmation
-        and " ".join(confirmation.casefold().split()) in normalized_text
-        for candidate in candidates
-        if isinstance((confirmation := candidate.get("confirmation_prompt")), str)
+def _extract_fiscal_codes(fn_name: str, args: dict[str, Any]) -> list[str]:
+    fields = (
+        ("cst", "cClassTrib", "nbs", "ncm")
+        if fn_name == "simular_regime_regular"
+        else ("cAtivSN", "cClassTrib")
+    )
+    codes: list[str] = []
+    items = args.get("itens")
+    if not isinstance(items, list):
+        return codes
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        for field_name in fields:
+            value = item.get(field_name)
+            if isinstance(value, (str, int)) and not isinstance(value, bool):
+                code = str(value).strip()
+                if code:
+                    codes.append(code)
+    return codes
+
+
+def _code_appears_in_user_messages(code: str, messages: list[str]) -> bool:
+    normalized_code = re.sub(r"\s+", "", code).casefold()
+    if normalized_code.isdigit():
+        normalized_code = normalized_code.lstrip("0") or "0"
+        pattern = r"(?<![A-Za-z0-9])0*"
+    else:
+        pattern = r"(?<![A-Za-z0-9])"
+    pattern += r"\s*".join(re.escape(char) for char in normalized_code)
+    pattern += r"(?![A-Za-z0-9])"
+    return any(re.search(pattern, message, re.IGNORECASE) for message in messages)
+
+
+def _user_confirmed_tool_codes(
+    fn_name: str, args: dict[str, Any], user_messages: list[str]
+) -> bool:
+    codes = _extract_fiscal_codes(fn_name, args)
+    return bool(codes) and all(
+        _code_appears_in_user_messages(code, user_messages) for code in codes
     )
 
 
@@ -224,15 +258,9 @@ class FiscalOrchestratorAgent:
         # O roteador é executado em toda rodada; confirmação é uma exceção explícita.
         in_scope, _ = self._router.is_in_scope(clean_text)
         session_state: dict[str, Any] | None = None
-        if in_scope or _EXPLICIT_CONFIRMATION_PATTERN.search(clean_text):
+        if in_scope or _is_explicit_confirmation(clean_text):
             session_state = await self._cache.get_session(session_id)
-        pending_candidates = (
-            session_state.get("fiscal_candidates", []) if session_state else []
-        )
-        explicit_confirmation = _is_explicit_confirmation(
-            clean_text
-        ) and _matches_pending_candidate(clean_text, pending_candidates)
-        if not in_scope and not explicit_confirmation:
+        if not in_scope and not _is_explicit_confirmation(clean_text):
             return AgentResponse(
                 reply=_OFF_TOPIC_REPLY,
                 session_id=session_id,
@@ -253,6 +281,12 @@ class FiscalOrchestratorAgent:
             history.append(message)
 
         history.append({"role": "user", "content": _frame_user_input(clean_text)})
+        user_messages = [
+            str(message["content"])
+            for message in history
+            if message.get("role") == "user"
+            and isinstance(message.get("content"), str)
+        ]
         tool_executions: list[dict[str, Any]] = []
         fiscal_candidates: list[dict[str, Any]] = []
 
@@ -303,34 +337,42 @@ class FiscalOrchestratorAgent:
             for tool_call in assistant_msg.tool_calls:
                 fn_name = tool_call.function.name
                 raw_args = tool_call.function.arguments
-                if fn_name in _CALCULATION_TOOLS and not explicit_confirmation:
-                    return AgentResponse(
-                        reply=_CONFIRMATION_REQUIRED_REPLY,
-                        session_id=session_id,
-                        in_scope=True,
-                        pii_redacted_count=sanitized.redacted_count,
-                        tool_executions=tool_executions,
-                        fiscal_candidates=fiscal_candidates,
-                    )
-                try:
-                    tool_output = await self._execute_tool(fn_name, raw_args)
-                except RFBUnavailableError:
-                    tool_executions.append(
-                        {
-                            "tool": fn_name,
-                            "output": {"erro_execucao": "Motor da RFB indisponível."},
-                        }
-                    )
-                    return AgentResponse(
-                        reply=(
-                            "O motor da Receita Federal está temporariamente "
-                            "indisponível. Tente novamente mais tarde."
-                        ),
-                        session_id=session_id,
-                        in_scope=True,
-                        pii_redacted_count=sanitized.redacted_count,
-                        tool_executions=tool_executions,
-                    )
+                args_for_guard: dict[str, Any] = {}
+                if fn_name in _CALCULATION_TOOLS:
+                    try:
+                        parsed_args = json.loads(raw_args)
+                        if isinstance(parsed_args, dict):
+                            args_for_guard = parsed_args
+                    except json.JSONDecodeError:
+                        pass
+                if fn_name in _CALCULATION_TOOLS and not _user_confirmed_tool_codes(
+                    fn_name, args_for_guard, user_messages
+                ):
+                    tool_output = {
+                        "erro_execucao": _UNCONFIRMED_FISCAL_CODE_ERROR
+                    }
+                else:
+                    try:
+                        tool_output = await self._execute_tool(fn_name, raw_args)
+                    except RFBUnavailableError:
+                        tool_executions.append(
+                            {
+                                "tool": fn_name,
+                                "output": {
+                                    "erro_execucao": "Motor da RFB indisponível."
+                                },
+                            }
+                        )
+                        return AgentResponse(
+                            reply=(
+                                "O motor da Receita Federal está temporariamente "
+                                "indisponível. Tente novamente mais tarde."
+                            ),
+                            session_id=session_id,
+                            in_scope=True,
+                            pii_redacted_count=sanitized.redacted_count,
+                            tool_executions=tool_executions,
+                        )
                 tool_executions.append({"tool": fn_name, "output": tool_output})
                 if (
                     fn_name == "buscar_enquadramento_fiscal"

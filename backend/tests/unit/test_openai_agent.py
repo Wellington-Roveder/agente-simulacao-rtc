@@ -117,7 +117,10 @@ async def test_agent_redacts_pii_and_executes_rfb_tool() -> None:
     )
 
     mock_cache = AsyncMock()
-    confirmation = "Confirmo o enquadramento no Regime Regular e pode simular."
+    confirmation = (
+        "Confirmo o enquadramento no Regime Regular: NBS 122011200, CST 200 e "
+        "cClassTrib 200028. Pode simular."
+    )
     mock_cache.get_session.return_value = {
         "messages": [],
         "fiscal_candidates": [{"confirmation_prompt": confirmation}],
@@ -216,7 +219,10 @@ async def test_agent_stops_after_rfb_unavailable() -> None:
     mock_rfb = AsyncMock()
     mock_rfb.calcular_regime_regular.side_effect = RFBUnavailableError("sensitive")
     mock_cache = AsyncMock()
-    confirmation = "Confirmo o enquadramento no Regime Regular e pode simular."
+    confirmation = (
+        "Confirmo o enquadramento no Regime Regular: NBS 122011200, CST 200 e "
+        "cClassTrib 200028. Pode simular."
+    )
     mock_cache.get_session.return_value = {
         "messages": [],
         "fiscal_candidates": [{"confirmation_prompt": confirmation}],
@@ -244,7 +250,7 @@ async def test_agent_stops_after_rfb_unavailable() -> None:
 
 
 @pytest.mark.asyncio
-async def test_agent_fails_closed_without_matching_confirmation() -> None:
+async def test_agent_blocks_codes_not_supplied_by_user() -> None:
     tool_args = {
         "dhFatoGerador": "2027-03-10T10:00:00-03:00",
         "municipio": 3550308,
@@ -261,9 +267,12 @@ async def test_agent_fails_closed_without_matching_confirmation() -> None:
     }
     llm = MagicMock()
     llm.chat.completions.create = AsyncMock(
-        return_value=_make_tool_completion(
-            "call-1", "simular_regime_regular", tool_args
-        )
+        side_effect=[
+            _make_tool_completion(
+                "call-1", "simular_regime_regular", tool_args
+            ),
+            _make_text_completion("Vou buscar as opções de enquadramento."),
+        ]
     )
     rfb = AsyncMock()
     cache = AsyncMock()
@@ -280,8 +289,13 @@ async def test_agent_fails_closed_without_matching_confirmation() -> None:
 
     result = await agent.process_message("sess-no-confirm", "Simule esta operação.")
 
-    assert "confirme explicitamente" in result.reply
-    assert result.tool_executions == []
+    assert result.tool_executions[0]["output"] == {
+        "erro_execucao": (
+            "Não é permitido simular sem confirmação explícita do usuário. "
+            "Chame buscar_enquadramento_fiscal primeiro para apresentar as "
+            "opções ao usuário."
+        )
+    }
     rfb.calcular_regime_regular.assert_not_awaited()
 
 
