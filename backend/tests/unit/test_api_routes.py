@@ -86,6 +86,44 @@ def test_chat_endpoint_returns_agent_response() -> None:
     ]
 
 
+def test_chat_endpoint_returns_raw_successful_calculation() -> None:
+    app = create_app()
+    output = {
+        "objetos": [
+            {
+                "nObj": 1,
+                "estadoItem": "CALCULO_SIMULADO",
+                "tribCalc": {"IBSCBS": {"gIBSCBS": {"vCBS": "42.24"}}},
+            }
+        ],
+        "total": {"tribCalc": {"IBSCBSTot": {"gCBS": {"vCBS": "42.24"}}}},
+    }
+    mock_agent = AsyncMock()
+    mock_agent.process_message.return_value = AgentResponse(
+        reply="Simulação concluída.",
+        session_id="b" * 32,
+        in_scope=True,
+        tool_executions=[
+            {"tool": "simular_regime_regular", "output": output},
+        ],
+    )
+    mock_cache = AsyncMock()
+    mock_cache.check_rate_limit.return_value = True
+    mock_cache.get_session.return_value = None
+    app.dependency_overrides[get_agent] = lambda: mock_agent
+    app.dependency_overrides[get_cache_service] = lambda: mock_cache
+
+    response = TestClient(app).post(
+        "/api/v1/chat", json={"message": "Simule com as alíquotas informadas"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["calculation_result"] == {
+        "tool": "simular_regime_regular",
+        "data": output,
+    }
+
+
 def test_chat_endpoint_reuses_only_an_existing_session() -> None:
     app = create_app()
     session_id = "12345678123446789234567812345678"

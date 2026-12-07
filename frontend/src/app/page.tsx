@@ -5,6 +5,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   ChatResponse,
+  CalculationResult,
   generateDanfsePdf,
   getDanfseDownloadUrl,
   sendChatMessage,
@@ -25,11 +26,269 @@ interface MessageItem {
   inScope?: boolean;
   toolsUsed?: ToolExecutionSummary[];
   fiscalCandidates?: FiscalCandidate[];
+  calculationResult?: CalculationResult | null;
 }
 
 type ChatResponseWithCandidates = ChatResponse & {
   fiscal_candidates?: FiscalCandidate[];
 };
+
+type JsonRecord = Record<string, unknown>;
+
+function asRecord(value: unknown): JsonRecord | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as JsonRecord)
+    : null;
+}
+
+function valueAt(record: JsonRecord | null, ...keys: string[]): unknown {
+  let value: unknown = record;
+  for (const key of keys) {
+    const current = asRecord(value);
+    if (!current) return undefined;
+    value = current[key];
+  }
+  return value;
+}
+
+function displayValue(value: unknown): string {
+  return value === null || value === undefined || value === ""
+    ? "—"
+    : String(value);
+}
+
+function displayPercent(value: unknown): string {
+  return value === null || value === undefined || value === ""
+    ? "—"
+    : `${String(value)}%`;
+}
+
+function sumAsCurrency(first: unknown, second: unknown): string {
+  const left = Number(first);
+  const right = Number(second);
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return "—";
+  return new Intl.NumberFormat("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+  }).format(left + right);
+}
+
+function collectScalarFields(
+  value: unknown,
+  prefix = "",
+  fields: Array<[string, string]> = []
+): Array<[string, string]> {
+  const record = asRecord(value);
+  if (record) {
+    Object.entries(record).forEach(([key, child]) => {
+      if (key !== "memoriaCalculo") {
+        collectScalarFields(child, prefix ? `${prefix}.${key}` : key, fields);
+      }
+    });
+  } else if (Array.isArray(value)) {
+    value.forEach((child, index) =>
+      collectScalarFields(child, `${prefix}[${index}]`, fields)
+    );
+  } else if (
+    prefix &&
+    (typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean")
+  ) {
+    fields.push([prefix, String(value)]);
+  }
+  return fields;
+}
+
+function CalculationResultCard({
+  result,
+}: {
+  result: CalculationResult;
+}) {
+  const data = asRecord(result.data);
+  const objects = Array.isArray(data?.objetos) ? data.objetos : [];
+
+  if (result.tool === "simular_regime_regular") {
+    const states = objects
+      .map((item) => displayValue(asRecord(item)?.estadoItem))
+      .filter((state) => state !== "—");
+    const legalRates =
+      states.length > 0 && states.every((state) => state === "CALCULADO");
+
+    return (
+      <section className="mt-4 rounded-lg border border-emerald-500/30 bg-slate-950/70 p-3">
+        <div className="mb-3">
+          <span
+            className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+              legalRates
+                ? "border-sky-400/40 bg-sky-500/10 text-sky-300"
+                : "border-amber-400/40 bg-amber-500/10 text-amber-200"
+            }`}
+          >
+            {legalRates
+              ? "Tabela Legal RFB (2026)"
+              : "Cálculo Simulado — Alíquotas Informadas pelo Usuário (2027+)"}
+          </span>
+        </div>
+        {objects.map((rawItem, index) => {
+          const item = asRecord(rawItem);
+          const calculation = asRecord(
+            valueAt(item, "tribCalc", "IBSCBS", "gIBSCBS")
+          );
+          const cbs = asRecord(calculation?.gCBS);
+          const ibsState = asRecord(calculation?.gIBSUF);
+          const ibsMunicipal = asRecord(calculation?.gIBSMun);
+          const rows = [
+            {
+              name: "Base de cálculo",
+              nominal: "—",
+              reduction: "—",
+              effective: "—",
+              amount: displayValue(calculation?.vBC),
+            },
+            {
+              name: "CBS",
+              nominal: displayPercent(cbs?.pCBS),
+              reduction: displayPercent(valueAt(cbs, "gRed", "pRedAliq")),
+              effective: displayPercent(valueAt(cbs, "gRed", "pAliqEfet")),
+              amount: displayValue(cbs?.vCBS),
+            },
+            {
+              name: "IBS Estadual",
+              nominal: displayPercent(ibsState?.pIBSUF),
+              reduction: displayPercent(
+                valueAt(ibsState, "gRed", "pRedAliq")
+              ),
+              effective: displayPercent(
+                valueAt(ibsState, "gRed", "pAliqEfet")
+              ),
+              amount: displayValue(ibsState?.vIBSUF),
+            },
+            {
+              name: "IBS Municipal",
+              nominal: displayPercent(ibsMunicipal?.pIBSMun),
+              reduction: displayPercent(
+                valueAt(ibsMunicipal, "gRed", "pRedAliq")
+              ),
+              effective: displayPercent(
+                valueAt(ibsMunicipal, "gRed", "pAliqEfet")
+              ),
+              amount: displayValue(ibsMunicipal?.vIBSMun),
+            },
+          ];
+
+          return (
+            <div key={index} className="mb-3 last:mb-0">
+              <p className="mb-1.5 text-[11px] font-medium text-slate-300">
+                Item {displayValue(item?.nObj ?? index + 1)} ·{" "}
+                {displayValue(item?.estadoItem)}
+              </p>
+              <div className="overflow-x-auto rounded border border-slate-700">
+                <table className="min-w-full text-[11px]">
+                  <thead className="bg-slate-900 text-emerald-300">
+                    <tr>
+                      <th className="px-2 py-1.5 text-left">Componente</th>
+                      <th className="px-2 py-1.5 text-left">Nominal</th>
+                      <th className="px-2 py-1.5 text-left">Redução</th>
+                      <th className="px-2 py-1.5 text-left">Efetiva</th>
+                      <th className="px-2 py-1.5 text-left">Valor (R$)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((row) => (
+                      <tr key={row.name} className="border-t border-slate-700">
+                        <td className="px-2 py-1.5">{row.name}</td>
+                        <td className="px-2 py-1.5">{row.nominal}</td>
+                        <td className="px-2 py-1.5">{row.reduction}</td>
+                        <td className="px-2 py-1.5">{row.effective}</td>
+                        <td className="px-2 py-1.5">{row.amount}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })}
+        <div className="grid grid-cols-3 gap-2 border-t border-slate-700 pt-2 text-[11px]">
+          <p>
+            <span className="text-slate-400">Total IBS: </span>
+            {displayValue(
+              valueAt(data, "total", "tribCalc", "IBSCBSTot", "gIBS", "vIBS")
+            )}
+          </p>
+          <p>
+            <span className="text-slate-400">Total CBS: </span>
+            {displayValue(
+              valueAt(data, "total", "tribCalc", "IBSCBSTot", "gCBS", "vCBS")
+            )}
+          </p>
+          <p>
+            <span className="text-slate-400">Soma geral: </span>
+            {sumAsCurrency(
+              valueAt(data, "total", "tribCalc", "IBSCBSTot", "gIBS", "vIBS"),
+              valueAt(data, "total", "tribCalc", "IBSCBSTot", "gCBS", "vCBS")
+            )}
+          </p>
+        </div>
+      </section>
+    );
+  }
+
+  if (result.tool === "simular_simples_nacional") {
+    return (
+      <section className="mt-4 rounded-lg border border-emerald-500/30 bg-slate-950/70 p-3">
+        <span className="inline-flex rounded-full border border-sky-400/40 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-300">
+          Resultado do Motor RFB — Simples Nacional
+        </span>
+        {objects.map((rawItem, index) => {
+          const item = asRecord(rawItem);
+          const fields = collectScalarFields(item?.tribCalc);
+          return (
+            <div key={index} className="mt-3">
+              <p className="mb-1 text-[11px] font-medium text-slate-300">
+                Item {displayValue(item?.nObj ?? index + 1)} ·{" "}
+                {displayValue(item?.estadoItem)}
+              </p>
+              <div className="overflow-x-auto rounded border border-slate-700">
+                <table className="min-w-full text-[11px]">
+                  <tbody>
+                    {fields.map(([name, value]) => (
+                      <tr key={name} className="border-t border-slate-700">
+                        <th className="px-2 py-1.5 text-left font-medium text-emerald-300">
+                          {name}
+                        </th>
+                        <td className="px-2 py-1.5">{value}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })}
+        {data?.total !== undefined && data.total !== null ? (
+          <div className="mt-3 overflow-x-auto rounded border border-slate-700">
+            <table className="min-w-full text-[11px]">
+              <tbody>
+                {collectScalarFields(data.total).map(([name, value]) => (
+                  <tr key={name} className="border-t border-slate-700">
+                    <th className="px-2 py-1.5 text-left font-medium text-emerald-300">
+                      Total · {name}
+                    </th>
+                    <td className="px-2 py-1.5">{value}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+      </section>
+    );
+  }
+
+  return null;
+}
 
 const SAMPLE_PROMPTS = [
   "Quero simular uma venda de curso online de R$ 1.200,00 no Regime Regular em São Paulo/SP (IBGE 3550308) na data 2027-03-10.",
@@ -81,6 +340,7 @@ export default function HomePage() {
           inScope: res.in_scope,
           toolsUsed: res.tools_used,
           fiscalCandidates: res.fiscal_candidates,
+          calculationResult: res.calculation_result,
         },
       ]);
     } catch (err) {
@@ -289,6 +549,9 @@ export default function HomePage() {
                     >
                       {msg.content}
                     </ReactMarkdown>
+                  )}
+                  {msg.role === "assistant" && msg.calculationResult && (
+                    <CalculationResultCard result={msg.calculationResult} />
                   )}
                 </div>
 

@@ -11,6 +11,7 @@ from app.core.errors import LLMProviderError, RFBUnavailableError, RFBValidation
 from app.schemas.fiscal import (
     EstadoItemCalculo,
     ObjetoCalculadoRFB,
+    OperacaoRegimeGeralInput,
     ResultadoObservabilidadeRFB,
 )
 from app.services.openai_agent import _TOOLS, FiscalOrchestratorAgent
@@ -91,6 +92,11 @@ async def test_agent_redacts_pii_and_executes_rfb_tool() -> None:
                 "cst": "200",
                 "cClassTrib": "200028",
                 "baseCalculo": 1000.0,
+                "aliquotasNominais": {
+                    "cbs": 8.2,
+                    "ibsEstadual": 0.15,
+                    "ibsMunicipal": 0.25,
+                },
             }
         ],
     }
@@ -140,7 +146,8 @@ async def test_agent_redacts_pii_and_executes_rfb_tool() -> None:
     res = await agent.process_message(
         "sess-2",
         f"{confirmation} curso de R$ 1000 "
-        "em SP para o CPF 123.456.789-00",
+        "em SP para o CPF 123.456.789-00. CBS 8,2%, IBS estadual 0,15% "
+        "e IBS municipal 0,25%.",
     )
 
     assert res.in_scope is True
@@ -207,6 +214,11 @@ async def test_agent_stops_after_rfb_unavailable() -> None:
                 "cst": "200",
                 "cClassTrib": "200028",
                 "baseCalculo": 1000.0,
+                "aliquotasNominais": {
+                    "cbs": 8.2,
+                    "ibsEstadual": 0.15,
+                    "ibsMunicipal": 0.25,
+                },
             }
         ],
     }
@@ -221,7 +233,8 @@ async def test_agent_stops_after_rfb_unavailable() -> None:
     mock_cache = AsyncMock()
     confirmation = (
         "Confirmo o enquadramento no Regime Regular: NBS 122011200, CST 200 e "
-        "cClassTrib 200028. Pode simular."
+        "cClassTrib 200028. Pode simular. CBS 8,2%, IBS estadual 0,15% e "
+        "IBS municipal 0,25%."
     )
     mock_cache.get_session.return_value = {
         "messages": [],
@@ -247,6 +260,161 @@ async def test_agent_stops_after_rfb_unavailable() -> None:
         "Tente novamente mais tarde."
     )
     mock_llm.chat.completions.create.assert_awaited_once()
+
+
+def _make_regular_agent(
+    tool_args: dict, rfb: AsyncMock
+) -> tuple[FiscalOrchestratorAgent, MagicMock]:
+    llm = MagicMock()
+    llm.chat.completions.create = AsyncMock(
+        side_effect=[
+            _make_tool_completion("call-rates", "simular_regime_regular", tool_args),
+            _make_text_completion("Simulação concluída."),
+        ]
+    )
+    cache = AsyncMock()
+    cache.get_session.return_value = None
+    router = MagicMock()
+    router.is_in_scope.return_value = (True, 0.9)
+    agent = FiscalOrchestratorAgent(
+        settings=Settings(),
+        rfb_client=rfb,
+        cache_service=cache,
+        semantic_router=router,
+        openai_client=llm,
+    )
+    return agent, llm
+
+
+def _regular_args_for_year(year: int, with_rates: bool) -> dict:
+    item = {
+        "numero": 1,
+        "nbs": "122011200",
+        "cst": "200",
+        "cClassTrib": "200028",
+        "baseCalculo": 1000.0,
+    }
+    if with_rates:
+        item["aliquotasNominais"] = {
+            "cbs": 8.8,
+            "ibsEstadual": 0.1,
+            "ibsMunicipal": 0.1,
+        }
+    return {
+        "dhFatoGerador": f"{year}-03-10T10:00:00-03:00",
+        "municipio": 3550308,
+        "uf": "SP",
+        "itens": [item],
+    }
+
+
+def _regular_codes_confirmation() -> str:
+    return (
+        "Confirmo o enquadramento: NBS 122011200, CST 200 e "
+        "cClassTrib 200028."
+    )
+
+
+@pytest.mark.asyncio
+async def test_agent_blocks_2027_rates_not_provided_by_user() -> None:
+    rfb = AsyncMock()
+    agent, _ = _make_regular_agent(_regular_args_for_year(2027, True), rfb)
+
+    result = await agent.process_message(
+        "rates-blocked", _regular_codes_confirmation()
+    )
+
+    assert result.tool_executions[0]["output"] == {
+        "erro_execucao": (
+            "Não é permitido preencher alíquotas nominais por conta própria para "
+            "2027+. Pergunte ao usuário quais percentuais de CBS, IBS Estadual e "
+            "IBS Municipal deseja simular."
+        )
+    }
+    rfb.calcular_regime_regular.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_agent_allows_2026_without_nominal_rates() -> None:
+    rfb = AsyncMock()
+    rfb.calcular_regime_regular.return_value = ResultadoObservabilidadeRFB(
+        objetos=[
+            ObjetoCalculadoRFB(nObj=1, estadoItem=EstadoItemCalculo.CALCULADO)
+        ]
+    )
+    args = _regular_args_for_year(2026, False)
+    agent, _ = _make_regular_agent(args, rfb)
+
+    result = await agent.process_message(
+        "rates-2026", _regular_codes_confirmation()
+    )
+
+    assert (
+        result.tool_executions[0]["output"]["objetos"][0]["estadoItem"]
+        == "CALCULADO"
+    )
+    rfb.calcular_regime_regular.assert_awaited_once()
+    payload = rfb.calcular_regime_regular.await_args.args[0]
+    assert all(
+        "aliquotasNominais" not in item
+        for item in payload.model_dump(exclude_none=True)["itens"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_agent_allows_2027_rates_user_provided_with_comma_decimal() -> None:
+    rfb = AsyncMock()
+    rfb.calcular_regime_regular.return_value = ResultadoObservabilidadeRFB(
+        objetos=[
+            ObjetoCalculadoRFB(nObj=1, estadoItem=EstadoItemCalculo.CALCULO_SIMULADO)
+        ]
+    )
+    args = _regular_args_for_year(2027, True)
+    agent, _ = _make_regular_agent(args, rfb)
+
+    result = await agent.process_message(
+        "rates-2027",
+        f"{_regular_codes_confirmation()} CBS 8,8%, IBS estadual 0,1% "
+        "e IBS municipal 0,1%.",
+    )
+
+    assert result.tool_executions[0]["output"]["objetos"][0]["estadoItem"] == (
+        "CALCULO_SIMULADO"
+    )
+    rfb.calcular_regime_regular.assert_awaited_once()
+
+
+def test_regular_schema_normalizes_nominal_rates_by_year() -> None:
+    base = {
+        "dhFatoGerador": "2026-06-15T10:00:00-03:00",
+        "municipio": 3550308,
+        "uf": "SP",
+        "itens": [
+            {
+                "cst": "200",
+                "cClassTrib": "200028",
+                "baseCalculo": 15000,
+                "aliquotasNominais": {
+                    "cbs": 8.8,
+                    "ibsEstadual": 0.05,
+                    "ibsMunicipal": 0.05,
+                },
+            }
+        ],
+    }
+    payload_2026 = OperacaoRegimeGeralInput.model_validate(base)
+
+    assert "aliquotasNominais" not in payload_2026.model_dump(
+        exclude_none=True
+    )["itens"][0]
+
+    base["dhFatoGerador"] = "2027-06-15T10:00:00-03:00"
+    del base["itens"][0]["aliquotasNominais"]
+    with pytest.raises(
+        ValueError,
+        match="Para fatos geradores a partir de 01/01/2027",
+    ):
+        OperacaoRegimeGeralInput.model_validate(base)
 
 
 @pytest.mark.asyncio

@@ -6,12 +6,18 @@ export interface ToolExecutionSummary {
   status: "ok" | "error";
 }
 
+export interface CalculationResult {
+  tool: string;
+  data: Record<string, any>;
+}
+
 export interface ChatResponse {
   reply: string;
   session_id: string;
   in_scope: boolean;
   pii_redacted_count: number;
   tools_used: ToolExecutionSummary[];
+  calculation_result?: CalculationResult | null;
 }
 
 export interface DanfseGenerateResponse {
