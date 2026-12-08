@@ -133,6 +133,64 @@ class FiscalCatalogService:
         ]
 
     @staticmethod
+    def _explicit_codes(description: str) -> dict[str, list[str]]:
+        patterns = {
+            "NBS": r"\bNBS\s*[:\-]?\s*(\d{9})(?!\d)",
+            "NCM": r"\bNCM\s*[:\-]?\s*(\d{8})(?!\d)",
+            "CST": r"\bCST\s*[:\-]?\s*(\d{3})(?!\d)",
+            "cClassTrib": r"\bcClassTrib\s*[:\-]?\s*(\d{6})(?!\d)",
+            "cAtivSN": r"\bcAtivSN\s*[:\-]?\s*([A-Z0-9]+)\b",
+        }
+        return {
+            code_type: re.findall(pattern, description, flags=re.IGNORECASE)
+            for code_type, pattern in patterns.items()
+        }
+
+    @staticmethod
+    def _exact_catalog_matches(
+        catalog: list[dict[str, str]],
+        codes: list[str],
+        code_field: str = "code",
+    ) -> list[SemanticMatch]:
+        matches: list[SemanticMatch] = []
+        seen: set[str] = set()
+        for code in codes:
+            for item in catalog:
+                if item.get(code_field) != code or item.get("code") in seen:
+                    continue
+                matches.append(
+                    SemanticMatch(
+                        code=item["code"],
+                        description=item["description"],
+                        score=1.0,
+                        metadata={
+                            key: value
+                            for key, value in item.items()
+                            if key not in {"code", "description"}
+                        },
+                    )
+                )
+                seen.add(item["code"])
+        return matches
+
+    @staticmethod
+    def _combine_matches(
+        exact: list[SemanticMatch],
+        ranked: list[SemanticMatch],
+        top_k: int = 3,
+    ) -> list[SemanticMatch]:
+        combined = exact[:top_k]
+        seen = {match.code for match in combined}
+        for match in ranked:
+            if match.code in seen:
+                continue
+            combined.append(match)
+            seen.add(match.code)
+            if len(combined) == top_k:
+                break
+        return combined
+
+    @staticmethod
     def _regular_cclasstrib_candidates(
         ranked: list[SemanticMatch],
     ) -> list[SemanticMatch]:
@@ -186,20 +244,48 @@ class FiscalCatalogService:
         data_vigencia: str = "2027-01-01",
     ) -> dict[str, Any]:
         cclasstrib_cat = await self._get_or_fetch_cclasstrib(data_vigencia)
+        explicit_codes = self._explicit_codes(descricao_operacao)
+        exact_cclasstrib = self._exact_catalog_matches(
+            cclasstrib_cat,
+            explicit_codes["cClassTrib"],
+        )
+        exact_cclasstrib.extend(
+            match
+            for match in self._exact_catalog_matches(
+                cclasstrib_cat,
+                explicit_codes["CST"],
+                code_field="cst",
+            )
+            if match.code not in {candidate.code for candidate in exact_cclasstrib}
+        )
 
         if regime == "SIMPLES_NACIONAL":
-            top_cclasstrib = self._router.rank_catalog(
-                descricao_operacao,
-                cclasstrib_cat,
-                top_k=3,
-                cache_key=f"cclasstrib:{data_vigencia}",
-            )
             sn_cat = await self._get_or_fetch_atividades_sn(data_vigencia)
-            ranked_sn = self._router.rank_catalog(
-                descricao_operacao,
-                sn_cat,
-                top_k=len(sn_cat),
-                cache_key=f"atividades_sn:{data_vigencia}",
+            exact_sn = self._exact_catalog_matches(
+                sn_cat, explicit_codes["cAtivSN"]
+            )
+            ranked_cclasstrib = (
+                self._router.rank_catalog(
+                    descricao_operacao,
+                    cclasstrib_cat,
+                    top_k=3,
+                    cache_key=f"cclasstrib:{data_vigencia}",
+                )
+                if len(exact_cclasstrib) < 3
+                else []
+            )
+            top_cclasstrib = self._combine_matches(
+                exact_cclasstrib, ranked_cclasstrib
+            )
+            ranked_sn = (
+                self._router.rank_catalog(
+                    descricao_operacao,
+                    sn_cat,
+                    top_k=len(sn_cat),
+                    cache_key=f"atividades_sn:{data_vigencia}",
+                )
+                if len(exact_sn) < 3
+                else []
             )
             if not self._mentions_export(descricao_operacao):
                 ranked_sn = [
@@ -217,6 +303,7 @@ class FiscalCatalogService:
                     for match in ranked_sn
                 ]
             top_sn = sorted(ranked_sn, key=lambda match: match.score, reverse=True)[:3]
+            top_sn = self._combine_matches(exact_sn, top_sn)
             return {
                 "regime": regime,
                 "data_vigencia": data_vigencia,
@@ -224,27 +311,77 @@ class FiscalCatalogService:
                 "candidatos_cclasstrib": self._serialize_matches(top_cclasstrib),
             }
 
-        ranked_cclasstrib = self._router.rank_catalog(
-            descricao_operacao,
-            cclasstrib_cat,
-            top_k=len(cclasstrib_cat),
-            cache_key=f"cclasstrib:{data_vigencia}",
-        )
-        top_cclasstrib = self._regular_cclasstrib_candidates(ranked_cclasstrib)
-
         # Regime Regular: busca NBS (serviço) ou NCM (mercadoria)
-        if tipo_item == "MERCADORIA":
-            item_cat = await self._get_or_fetch_ncm(data_vigencia)
-            cache_id = f"ncm:{data_vigencia}"
-        else:
-            item_cat = await self._get_or_fetch_nbs(data_vigencia)
-            cache_id = f"nbs:{data_vigencia}"
+        item_catalogs: list[tuple[list[dict[str, str]], str]] = []
+        if explicit_codes["NBS"]:
+            item_catalogs.append(
+                (
+                    await self._get_or_fetch_nbs(data_vigencia),
+                    f"nbs:{data_vigencia}",
+                )
+            )
+        if explicit_codes["NCM"]:
+            item_catalogs.append(
+                (
+                    await self._get_or_fetch_ncm(data_vigencia),
+                    f"ncm:{data_vigencia}",
+                )
+            )
+        if not item_catalogs:
+            if tipo_item == "MERCADORIA":
+                item_catalogs.append(
+                    (
+                        await self._get_or_fetch_ncm(data_vigencia),
+                        f"ncm:{data_vigencia}",
+                    )
+                )
+            else:
+                item_catalogs.append(
+                    (
+                        await self._get_or_fetch_nbs(data_vigencia),
+                        f"nbs:{data_vigencia}",
+                    )
+                )
 
-        top_items = self._router.rank_catalog(
-            descricao_operacao,
-            item_cat,
-            top_k=3,
-            cache_key=cache_id,
+        exact_items = [
+            match
+            for catalog, _ in item_catalogs
+            for match in self._exact_catalog_matches(
+                catalog,
+                explicit_codes[catalog[0]["code_type"]]
+                if catalog
+                else [],
+            )
+        ]
+        ranked_items: list[SemanticMatch] = []
+        if len(exact_items) < 3:
+            for item_cat, cache_id in item_catalogs:
+                ranked_items.extend(
+                    self._router.rank_catalog(
+                        descricao_operacao,
+                        item_cat,
+                        top_k=3,
+                        cache_key=cache_id,
+                    )
+                )
+        top_items = self._combine_matches(exact_items, ranked_items)
+        ranked_cclasstrib = (
+                self._router.rank_catalog(
+                    descricao_operacao,
+                    cclasstrib_cat,
+                    top_k=len(cclasstrib_cat),
+                    cache_key=f"cclasstrib:{data_vigencia}",
+                )
+                if len(exact_cclasstrib) < 3
+                else []
+        )
+        top_cclasstrib = (
+                self._combine_matches(
+                    exact_cclasstrib,
+                    self._regular_cclasstrib_candidates(ranked_cclasstrib),
+                )
+                if exact_cclasstrib
+                else self._regular_cclasstrib_candidates(ranked_cclasstrib)
         )
 
         return {

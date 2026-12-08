@@ -1,8 +1,9 @@
+from datetime import datetime
 from enum import StrEnum
 from typing import Any
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class RegimeTributario(StrEnum):
@@ -23,14 +24,12 @@ class EstadoItemCalculo(StrEnum):
 
 
 class AliquotasNominaisInput(BaseModel):
-    cbs: float = Field(
-        default=8.8, ge=0, le=100, description="Alíquota nominal CBS (%)"
-    )
+    cbs: float = Field(..., ge=0, le=100, description="Alíquota nominal CBS (%)")
     ibsEstadual: float = Field(
-        default=0.05, ge=0, le=100, description="Alíquota nominal IBS UF (%)"
+        ..., ge=0, le=100, description="Alíquota nominal IBS UF (%)"
     )
     ibsMunicipal: float = Field(
-        default=0.05, ge=0, le=100, description="Alíquota nominal IBS Mun (%)"
+        ..., ge=0, le=100, description="Alíquota nominal IBS Mun (%)"
     )
 
 
@@ -49,8 +48,8 @@ class ItemRegimeGeralInput(BaseModel):
     baseCalculo: float = Field(..., gt=0, le=1_000_000_000)
     quantidade: float = Field(default=1.0, gt=0)
     unidade: str = Field(default="UN")
-    aliquotasNominais: AliquotasNominaisInput = Field(
-        default_factory=AliquotasNominaisInput
+    aliquotasNominais: AliquotasNominaisInput | None = Field(
+        default=None, description="Alíquotas nominais explícitas para fatos desde 2027"
     )
 
 
@@ -65,6 +64,27 @@ class OperacaoRegimeGeralInput(BaseModel):
     )
     uf: str = Field(..., min_length=2, max_length=2)
     itens: list[ItemRegimeGeralInput] = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def validate_aliquotas_nominais_by_year(self) -> "OperacaoRegimeGeralInput":
+        date_text = self.dhFatoGerador.replace("Z", "+00:00")
+        try:
+            year = datetime.fromisoformat(date_text).year
+        except ValueError as exc:
+            raise ValueError(
+                "dhFatoGerador deve ser uma data/hora ISO-8601 válida."
+            ) from exc
+
+        if year <= 2026:
+            for item in self.itens:
+                item.aliquotasNominais = None
+        elif any(item.aliquotasNominais is None for item in self.itens):
+            raise ValueError(
+                "Para fatos geradores a partir de 01/01/2027, informe explicitamente "
+                "aliquotasNominais (cbs, ibsEstadual e ibsMunicipal) em cada item, "
+                "pois o motor da RFB não possui alíquotas fixadas pós-2026."
+            )
+        return self
 
 
 # --- Contratos de Entrada: Simples Nacional (NT 2026.005) ---

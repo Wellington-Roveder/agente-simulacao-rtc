@@ -290,3 +290,89 @@ async def test_export_activity_is_penalized_without_export_terms() -> None:
     assert domestic_candidates[2]["codigo"] == "03"
     assert domestic_candidates[2]["similaridade"] == 0.6
     assert export["candidatos_atividade_sn"][0]["codigo"] == "03"
+
+
+@pytest.mark.asyncio
+async def test_explicit_regular_codes_are_returned_from_exact_catalog_lookup() -> None:
+    cache = AsyncMock()
+    cache.get_fiscal_table.return_value = None
+    rfb = AsyncMock()
+    rfb.listar_situacoes_tributarias.return_value = [
+        {
+            "codigo": "000",
+            "descricao": "Tributação integral",
+            "classificacoesTributarias": [
+                {"codigo": "000001", "descricao": "Tributação integral"},
+            ],
+        },
+        {
+            "codigo": "200",
+            "descricao": "Alíquota reduzida",
+            "classificacoesTributarias": [
+                {"codigo": "200028", "descricao": "Educação"},
+            ],
+        },
+    ]
+    rfb.listar_nbs.return_value = [
+        {"codigo": "122011200", "descricao": "Descrição oficial NBS"},
+        {"codigo": "122011201", "descricao": "Outro serviço"},
+    ]
+    rfb.listar_ncm.return_value = [
+        {"ncm": "02013000", "descricao": "Descrição oficial NCM"},
+        {"ncm": "02013001", "descricao": "Outra mercadoria"},
+    ]
+    service = FiscalCatalogService(
+        rfb,
+        cache,
+        SemanticRouter(settings=Settings(), embedder=_CatalogEmbedder()),
+    )
+
+    result = await service.buscar_enquadramento(
+        "NBS 122011200, NCM 02013000, CST 000, cClassTrib 000001",
+        regime="REGIME_REGULAR",
+        tipo_item="SERVICO",
+    )
+
+    assert [
+        (candidate["codigo"], candidate["code_type"])
+        for candidate in result["candidatos_item"][:2]
+    ] == [("122011200", "NBS"), ("02013000", "NCM")]
+    assert result["candidatos_item"][0]["descricao"] == "Descrição oficial NBS"
+    assert result["candidatos_item"][1]["descricao"] == "Descrição oficial NCM"
+    assert result["candidatos_cclasstrib"][0]["codigo"] == "000001"
+    assert result["candidatos_cclasstrib"][0]["cst"] == "000"
+
+
+@pytest.mark.asyncio
+async def test_explicit_simple_activity_code_is_returned_from_exact_lookup() -> None:
+    cache = AsyncMock()
+    cache.get_fiscal_table.return_value = None
+    rfb = AsyncMock()
+    rfb.listar_situacoes_tributarias.return_value = [
+        {
+            "codigo": "200",
+            "descricao": "Alíquota reduzida",
+            "classificacoesTributarias": [
+                {"codigo": "200028", "descricao": "Educação"},
+                {"codigo": "200029", "descricao": "Outra classificação"},
+            ],
+        }
+    ]
+    rfb.listar_atividades_simples.return_value = [
+        {"codigo": "01", "descricao": "Ensino"},
+        {"codigo": "02", "descricao": "Outra atividade"},
+    ]
+    service = FiscalCatalogService(
+        rfb,
+        cache,
+        SemanticRouter(settings=Settings(), embedder=_CatalogEmbedder()),
+    )
+
+    result = await service.buscar_enquadramento(
+        "cAtivSN 01 cClassTrib 200028",
+        regime="SIMPLES_NACIONAL",
+    )
+
+    assert result["candidatos_atividade_sn"][0]["codigo"] == "01"
+    assert result["candidatos_atividade_sn"][0]["descricao"] == "Ensino"
+    assert result["candidatos_cclasstrib"][0]["codigo"] == "200028"

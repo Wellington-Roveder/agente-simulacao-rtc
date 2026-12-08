@@ -59,6 +59,7 @@ class ChatResponse(BaseModel):
     pii_redacted_count: int
     tools_used: list[ToolExecutionSummary] = Field(default_factory=list)
     fiscal_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    calculation_result: dict[str, Any] | None = None
 
 
 class DanfseGenerateRequest(BaseModel):
@@ -85,6 +86,31 @@ def get_rfb_client(request: Request) -> RFBFiscalClient:
 
 def get_cache_service(request: Request) -> CacheService:
     return request.app.state.cache_service
+
+
+def _successful_calculation_result(
+    tool_executions: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    calculation_tools = {"simular_regime_regular", "simular_simples_nacional"}
+    for execution in reversed(tool_executions):
+        tool = execution.get("tool")
+        output = execution.get("output")
+        if tool not in calculation_tools or not isinstance(output, dict):
+            continue
+        objects = output.get("objetos")
+        if (
+            "erro_execucao" in output
+            or not isinstance(objects, list)
+            or not objects
+            or any(
+                not isinstance(item, dict)
+                or item.get("estadoItem") == "INCONSISTENCIA_ENTRADA"
+                for item in objects
+            )
+        ):
+            continue
+        return {"tool": tool, "data": output}
+    return None
 
 
 async def enforce_rate_limit(
@@ -167,6 +193,7 @@ async def chat_endpoint(
         pii_redacted_count=result.pii_redacted_count,
         tools_used=summaries,
         fiscal_candidates=result.fiscal_candidates,
+        calculation_result=_successful_calculation_result(result.tool_executions),
     )
 
 

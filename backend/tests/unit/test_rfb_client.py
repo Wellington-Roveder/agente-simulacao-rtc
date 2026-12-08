@@ -63,6 +63,11 @@ async def test_calcular_regime_regular_sucesso_e_inconsistencia() -> None:
                 cst="200",
                 cClassTrib="200028",
                 baseCalculo=1200.00,
+                aliquotasNominais={
+                    "cbs": 8.8,
+                    "ibsEstadual": 0.1,
+                    "ibsMunicipal": 0.1,
+                },
             ),
             ItemRegimeGeralInput(
                 numero=2,
@@ -70,6 +75,11 @@ async def test_calcular_regime_regular_sucesso_e_inconsistencia() -> None:
                 cst="200",
                 cClassTrib="200035",
                 baseCalculo=80.00,
+                aliquotasNominais={
+                    "cbs": 8.8,
+                    "ibsEstadual": 0.1,
+                    "ibsMunicipal": 0.1,
+                },
             ),
         ],
     )
@@ -177,7 +187,18 @@ async def test_rfb_status_codes_are_translated(
         dhFatoGerador="2027-03-10T10:00:00-03:00",
         municipio=3550308,
         uf="SP",
-        itens=[{"cst": "200", "cClassTrib": "200028", "baseCalculo": 100.0}],
+        itens=[
+            {
+                "cst": "200",
+                "cClassTrib": "200028",
+                "baseCalculo": 100.0,
+                "aliquotasNominais": {
+                    "cbs": 8.8,
+                    "ibsEstadual": 0.1,
+                    "ibsMunicipal": 0.1,
+                },
+            }
+        ],
     )
 
     with pytest.raises(error):
@@ -195,7 +216,18 @@ async def test_rfb_network_errors_are_translated() -> None:
         dhFatoGerador="2027-03-10T10:00:00-03:00",
         municipio=3550308,
         uf="SP",
-        itens=[{"cst": "200", "cClassTrib": "200028", "baseCalculo": 100.0}],
+        itens=[
+            {
+                "cst": "200",
+                "cClassTrib": "200028",
+                "baseCalculo": 100.0,
+                "aliquotasNominais": {
+                    "cbs": 8.8,
+                    "ibsEstadual": 0.1,
+                    "ibsMunicipal": 0.1,
+                },
+            }
+        ],
     )
 
     with pytest.raises(RFBUnavailableError, match="Falha de rede"):

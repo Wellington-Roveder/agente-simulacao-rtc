@@ -99,6 +99,11 @@ async def test_human_in_the_loop_requires_confirmation_before_calculation() -> N
                 "cst": "000",
                 "cClassTrib": "000001",
                 "baseCalculo": 1000.0,
+                "aliquotasNominais": {
+                    "cbs": 8.8,
+                    "ibsEstadual": 0.1,
+                    "ibsMunicipal": 0.1,
+                },
             }
         ],
     }
@@ -158,7 +163,9 @@ async def test_human_in_the_loop_requires_confirmation_before_calculation() -> N
     rfb.calcular_regime_regular.assert_not_awaited()
 
     second_turn = await agent.process_message(
-        "rag-session", first_turn.fiscal_candidates[0]["confirmation_prompt"]
+        "rag-session",
+        first_turn.fiscal_candidates[0]["confirmation_prompt"]
+        + " CBS 8,8%, IBS estadual 0,1% e IBS municipal 0,1%.",
     )
 
     assert "simulados" in second_turn.reply
@@ -233,3 +240,22 @@ def test_build_ui_candidates_for_regular_and_simples_regimes() -> None:
         "Confirmo o enquadramento no Simples Nacional"
         in simples[0]["confirmation_prompt"]
     )
+
+    regular_without_items = FiscalOrchestratorAgent._build_ui_candidates(
+        {
+            "regime": "REGIME_REGULAR",
+            "candidatos_item": [],
+            "candidatos_cclasstrib": [
+                {
+                    "codigo": "000001",
+                    "cst": "000",
+                    "cst_descricao": "Tributação integral",
+                    "descricao": "Tributação integral",
+                }
+            ],
+        }
+    )
+    assert regular_without_items[0]["label"] == "CST 000 • cClassTrib 000001"
+    assert "CST 000 e cClassTrib 000001" in regular_without_items[0][
+        "confirmation_prompt"
+    ]
