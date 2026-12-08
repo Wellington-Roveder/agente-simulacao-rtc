@@ -14,7 +14,12 @@ from app.schemas.fiscal import (
     OperacaoRegimeGeralInput,
     ResultadoObservabilidadeRFB,
 )
-from app.services.openai_agent import _TOOLS, FiscalOrchestratorAgent
+from app.services.openai_agent import (
+    _LEGAL_DISCLAIMER,
+    _TOOLS,
+    FiscalOrchestratorAgent,
+    _user_confirmed_tool_codes,
+)
 
 
 def test_simples_effective_rates_are_required_in_json_schema() -> None:
@@ -465,6 +470,112 @@ async def test_agent_blocks_codes_not_supplied_by_user() -> None:
         )
     }
     rfb.calcular_regime_regular.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("user_message", "confirmed"),
+    [
+        ("Simule 1 serviço de R$ 500,00", False),
+        ("CST 000 e cClassTrib 000001", True),
+    ],
+)
+async def test_agent_requires_exact_confirmation_for_short_codes(
+    user_message: str, confirmed: bool
+) -> None:
+    tool_args = {
+        "dhFatoGerador": "2026-03-10T10:00:00-03:00",
+        "municipio": 3550308,
+        "uf": "SP",
+        "itens": [
+            {
+                "numero": 1,
+                "cst": "000",
+                "cClassTrib": "000001",
+                "baseCalculo": 500.0,
+            }
+        ],
+    }
+    llm = MagicMock()
+    llm.chat.completions.create = AsyncMock(
+        side_effect=[
+            _make_tool_completion("calc", "simular_regime_regular", tool_args),
+            _make_text_completion("Simulação concluída."),
+        ]
+    )
+    rfb = AsyncMock()
+    rfb.calcular_regime_regular.return_value = SimpleNamespace(
+        model_dump=lambda **_: {"resultado": "simulado"}
+    )
+    cache = AsyncMock()
+    cache.get_session.return_value = {"messages": []}
+    router = MagicMock()
+    router.is_in_scope.return_value = (True, 0.9)
+    agent = FiscalOrchestratorAgent(
+        settings=Settings(),
+        rfb_client=rfb,
+        cache_service=cache,
+        semantic_router=router,
+        openai_client=llm,
+    )
+
+    result = await agent.process_message("short-codes", user_message)
+
+    if confirmed:
+        rfb.calcular_regime_regular.assert_awaited_once()
+    else:
+        assert result.tool_executions[0]["output"]["erro_execucao"]
+        rfb.calcular_regime_regular.assert_not_awaited()
+
+
+def test_unprefixed_cst_requires_matching_lookup_result() -> None:
+    args = {
+        "itens": [{"cst": "000", "cClassTrib": "000001"}],
+    }
+    history = [
+        {"role": "user", "content": "<user_input>000 e 000001</user_input>"},
+        {
+            "role": "tool",
+            "content": json.dumps(
+                {"candidatos_cclasstrib": [{"codigo": "000001", "cst": "000"}]}
+            ),
+        },
+    ]
+
+    assert _user_confirmed_tool_codes(
+        "simular_regime_regular", args, history
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response",
+    [
+        "Resposta final.",
+        f"Resposta final.\n\n{_LEGAL_DISCLAIMER}",
+    ],
+)
+async def test_agent_appends_legal_disclaimer_once(response: str) -> None:
+    llm = MagicMock()
+    llm.chat.completions.create = AsyncMock(
+        return_value=_make_text_completion(response)
+    )
+    cache = AsyncMock()
+    cache.get_session.return_value = {"messages": []}
+    router = MagicMock()
+    router.is_in_scope.return_value = (True, 0.9)
+    agent = FiscalOrchestratorAgent(
+        settings=Settings(),
+        rfb_client=AsyncMock(),
+        cache_service=cache,
+        semantic_router=router,
+        openai_client=llm,
+    )
+
+    result = await agent.process_message("disclaimer", "Simule CBS e IBS")
+
+    assert result.reply.endswith(_LEGAL_DISCLAIMER)
+    assert result.reply.count(_LEGAL_DISCLAIMER) == 1
 
 
 @pytest.mark.asyncio

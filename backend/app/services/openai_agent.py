@@ -99,24 +99,73 @@ def _extract_fiscal_codes(fn_name: str, args: dict[str, Any]) -> list[str]:
 
 
 def _code_appears_in_user_messages(code: str, messages: list[str]) -> bool:
-    normalized_code = re.sub(r"\s+", "", code).casefold()
-    if normalized_code.isdigit():
-        normalized_code = normalized_code.lstrip("0") or "0"
-        pattern = r"(?<![A-Za-z0-9])0*"
-    else:
-        pattern = r"(?<![A-Za-z0-9])"
-    pattern += r"\s*".join(re.escape(char) for char in normalized_code)
-    pattern += r"(?![A-Za-z0-9])"
+    pattern = rf"(?<!\d){re.escape(code)}(?!\d)"
     return any(re.search(pattern, message, re.IGNORECASE) for message in messages)
 
 
+def _cst_returned_by_fiscal_lookup(
+    code: str, history: list[ChatCompletionMessageParam]
+) -> bool:
+    for message in history:
+        if message.get("role") != "tool":
+            continue
+        content = message.get("content")
+        if not isinstance(content, str):
+            continue
+        try:
+            output = json.loads(content)
+        except json.JSONDecodeError:
+            continue
+        candidates = (
+            output.get("candidatos_cclasstrib")
+            if isinstance(output, dict)
+            else None
+        )
+        if isinstance(candidates, list) and any(
+            isinstance(candidate, dict) and candidate.get("cst") == code
+            for candidate in candidates
+        ):
+            return True
+    return False
+
+
 def _user_confirmed_tool_codes(
-    fn_name: str, args: dict[str, Any], user_messages: list[str]
+    fn_name: str,
+    args: dict[str, Any],
+    history: list[ChatCompletionMessageParam],
 ) -> bool:
     codes = _extract_fiscal_codes(fn_name, args)
-    return bool(codes) and all(
-        _code_appears_in_user_messages(code, user_messages) for code in codes
-    )
+    if not codes:
+        return False
+
+    user_messages = [
+        message["content"]
+        for message in history
+        if message.get("role") == "user"
+        and isinstance(message.get("content"), str)
+    ]
+    cst_codes = {
+        str(item["cst"]).strip()
+        for item in args.get("itens", [])
+        if isinstance(item, dict) and item.get("cst") is not None
+    }
+
+    for code in codes:
+        if code in cst_codes:
+            explicit_cst = rf"\bcst\s*[:\-]?\s*{re.escape(code)}(?!\d)"
+            if any(
+                re.search(explicit_cst, message, re.IGNORECASE)
+                for message in user_messages
+            ):
+                continue
+            if _code_appears_in_user_messages(code, user_messages) and (
+                _cst_returned_by_fiscal_lookup(code, history)
+            ):
+                continue
+            return False
+        if not _code_appears_in_user_messages(code, user_messages):
+            return False
+    return True
 
 
 def _number_appears_in_user_messages(value: Any, messages: list[str]) -> bool:
@@ -173,7 +222,11 @@ _TOOLS: list[ChatCompletionToolParam] = [
             "name": "simular_regime_regular",
             "description": (
                 "Calcula CBS, IBS e Imposto Seletivo no Regime Regular (Lucro Real ou Presumido) "  # noqa: E501
-                "usando o motor oficial da Receita Federal."
+                "usando o motor oficial da Receita Federal. "
+                "Para fatos geradores em 2026, não informe aliquotasNominais; "
+                "a Receita aplica as regras oficiais. A partir de 2027, "
+                "solicite percentuais de CBS, IBS Estadual e IBS Municipal ao usuário; "
+                "use apenas os valores fornecidos por ele."
             ),
             "parameters": OperacaoRegimeGeralInput.model_json_schema(),
         },
@@ -184,7 +237,9 @@ _TOOLS: list[ChatCompletionToolParam] = [
             "name": "simular_simples_nacional",
             "description": (
                 "Calcula CBS e IBS para optantes do Simples Nacional (NT 2026.005) "
-                "usando o motor oficial da Receita Federal."
+                "usando o motor oficial da Receita Federal. Exija que o usuário "
+                "informe pCBSSN e pIBSSN em percentuais (%); nunca estime nem calcule "
+                "esses valores."
             ),
             "parameters": OperacaoSimplesInput.model_json_schema(),
         },
@@ -365,6 +420,12 @@ class FiscalOrchestratorAgent:
 
             if not assistant_msg.tool_calls:
                 final_text = validate_llm_output(assistant_msg.content or "")
+                if _LEGAL_DISCLAIMER not in final_text:
+                    final_text = (
+                        f"{final_text.rstrip()}\n\n{_LEGAL_DISCLAIMER}"
+                        if final_text.strip()
+                        else _LEGAL_DISCLAIMER
+                    )
                 history.append({"role": "assistant", "content": final_text})
                 await self._cache.save_session(
                     session_id,
@@ -394,7 +455,7 @@ class FiscalOrchestratorAgent:
                     except json.JSONDecodeError:
                         pass
                 if fn_name in _CALCULATION_TOOLS and not _user_confirmed_tool_codes(
-                    fn_name, args_for_guard, user_messages
+                    fn_name, args_for_guard, history
                 ):
                     tool_output = {"erro_execucao": _UNCONFIRMED_FISCAL_CODE_ERROR}
                 elif (
@@ -475,6 +536,28 @@ class FiscalOrchestratorAgent:
                 )
         else:
             items = tool_output.get("candidatos_item", [])
+            if not items:
+                for classification in cclasstrib_list[:4]:
+                    ct_code = classification.get("codigo", "000001")
+                    cst_code = classification.get("cst", "000")
+                    description = classification.get("descricao", "")
+                    cst_description = classification.get("cst_descricao", "")
+                    chips.append(
+                        {
+                            "label": f"CST {cst_code} • cClassTrib {ct_code}",
+                            "description": " • ".join(
+                                value
+                                for value in (cst_description, description)
+                                if value
+                            ),
+                            "confirmation_prompt": (
+                                "Confirmo o enquadramento no Regime Regular: "
+                                f"CST {cst_code} e cClassTrib {ct_code}. Pode simular."
+                            ),
+                        }
+                    )
+                return chips
+
             classifications = cclasstrib_list[:3] or [
                 {
                     "codigo": "000001",

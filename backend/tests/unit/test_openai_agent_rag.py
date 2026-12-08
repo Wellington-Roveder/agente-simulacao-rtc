@@ -240,3 +240,22 @@ def test_build_ui_candidates_for_regular_and_simples_regimes() -> None:
         "Confirmo o enquadramento no Simples Nacional"
         in simples[0]["confirmation_prompt"]
     )
+
+    regular_without_items = FiscalOrchestratorAgent._build_ui_candidates(
+        {
+            "regime": "REGIME_REGULAR",
+            "candidatos_item": [],
+            "candidatos_cclasstrib": [
+                {
+                    "codigo": "000001",
+                    "cst": "000",
+                    "cst_descricao": "Tributação integral",
+                    "descricao": "Tributação integral",
+                }
+            ],
+        }
+    )
+    assert regular_without_items[0]["label"] == "CST 000 • cClassTrib 000001"
+    assert "CST 000 e cClassTrib 000001" in regular_without_items[0][
+        "confirmation_prompt"
+    ]
