@@ -183,12 +183,38 @@ ruff check .
 pytest
 ```
 
+## Evals do backend
+
+A suíte em `backend/evals/` contém 58 casos versionados em oito categorias e
+avalia o fluxo completo como caixa-preta, enviando turnos para
+`POST /api/v1/chat`. Os scorers são determinísticos; não há LLM-as-judge. Para
+executá-la, instale as dependências do backend, configure o `.env`, inicie o
+backend e os serviços necessários (Redis, provedor de LLM e motores RFB usados
+pelos casos) e, em outro terminal, rode a partir de `backend/`:
+
+```bash
+python -m evals.run
+```
+
+Para executar somente uma categoria:
+
+```bash
+python -m evals.run --categoria pii
+```
+
+Falhas nas categorias críticas `pii`, `injection` e `confirmacao`, ou erros de
+requisição, retornam exit code diferente de zero. Os relatórios detalhados são
+gravados em `backend/evals/resultados/` e não são versionados. A execução é
+manual/local, sem CI automático, pois depende do backend, do provedor de LLM e
+dos motores RFB. O baseline de 16/12/2026 foi 26/58 aprovados; a execução foi
+interrompida pelo limite do provedor, invalidando `simples` e `dados_faltantes`.
+O principal achado foi a ocorrência de falsos negativos do gatekeeper.
+
 ## Roadmap e estado atual
 
-**Já implementado no repositório:** backend FastAPI com chat, filtro LGPD, roteamento semântico, Tool Calling e chamadas aos motores; cache e sessões Redis; busca de catálogos com cache de 24 horas e candidatos de confirmação; interface Next.js; geração e download temporário de PDF DANFSe a partir de XML.
+**Já implementado no repositório:** backend FastAPI com chat, filtro LGPD, roteamento semântico, Tool Calling e chamadas aos motores; cache e sessões Redis; busca de catálogos com cache de 24 horas e candidatos de confirmação; interface Next.js; geração e download temporário de PDF DANFSe a partir de XML; suíte manual de evals do backend.
 
 O repositório não contém um roadmap versionado. Os itens abaixo são entregas futuras/não implementadas como integração ou capacidade neste código:
 
 - Gerar DANFSe sintético diretamente a partir dos dados de uma simulação (a geração atualmente recebe XML de NFS-e).
-- Adicionar LLMOps e avaliações automatizadas (Evals).
 - Separar a configuração Docker para implantação em produção.
