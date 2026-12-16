@@ -26,3 +26,7 @@ frontend/out/
 Thumbs.db
 *.egg-info/
 next-env.d.ts
+
+# Dataset de evals e versionado; relatorios gerados, nao
+!backend/evals/casos.jsonl
+backend/evals/resultados/
