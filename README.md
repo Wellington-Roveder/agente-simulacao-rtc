@@ -218,3 +218,10 @@ O repositório não contém um roadmap versionado. Os itens abaixo são entregas
 
 - Gerar DANFSe sintético diretamente a partir dos dados de uma simulação (a geração atualmente recebe XML de NFS-e).
 - Separar a configuração Docker para implantação em produção.
+
+### Pendências
+
+- `escopo-11` passa indevidamente pelo filtro de escopo.
+- A busca no catálogo NCM trava o servidor na primeira execução.
+- Respostas conceituais podem citar uma lei errada.
+- Evals incompletos: 26 de 44 casos avaliados antes destas correções.

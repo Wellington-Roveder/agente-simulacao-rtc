@@ -18,6 +18,7 @@ from app.services.openai_agent import (
     _LEGAL_DISCLAIMER,
     _TOOLS,
     FiscalOrchestratorAgent,
+    _number_appears_in_user_messages,
     _user_confirmed_tool_codes,
 )
 
@@ -544,6 +545,29 @@ def test_unprefixed_cst_requires_matching_lookup_result() -> None:
 
     assert _user_confirmed_tool_codes(
         "simular_regime_regular", args, history
+    )
+
+
+def test_number_confirmation_accepts_trailing_punctuation() -> None:
+    assert _number_appears_in_user_messages(
+        8, ["CBS 8, IBS estadual 0,1. IBS municipal 0,1."]
+    )
+    assert _number_appears_in_user_messages(0.1, ["IBS estadual 0,1."])
+
+
+def test_cativsn_requires_its_label_for_confirmation() -> None:
+    args = {"itens": [{"cAtivSN": "01", "cClassTrib": "000001"}]}
+    history = [
+        {"role": "user", "content": "Simples Nacional, 01/03/2027, código 000001."}
+    ]
+
+    assert not _user_confirmed_tool_codes(
+        "simular_simples_nacional", args, history
+    )
+
+    history[0]["content"] = "cAtivSN 01 e cClassTrib 000001."
+    assert _user_confirmed_tool_codes(
+        "simular_simples_nacional", args, history
     )
 
 

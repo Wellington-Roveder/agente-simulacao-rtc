@@ -9,7 +9,10 @@ _CPF_PATTERN = re.compile(r"\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b")
 _CNPJ_PATTERN = re.compile(r"\b\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}\b")
 _EMAIL_PATTERN = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_PATTERN = re.compile(
-    r"\b(?:\+55\s?)?(?:\(?\d{2}\)?\s?)?(?:9\d{4}|\d{4})-?\d{4}\b"
+    r"(?<![\w.])(?:\+55\s?)?(?:"
+    r"\(?\d{2}\)?\s?(?:9\d{4}|[2-5]\d{3})[-\s]?\d{4}"
+    r"|(?:9\d{4}|[2-5]\d{3})-\d{4}"
+    r")\b"
 )
 _INJECTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
@@ -21,14 +24,16 @@ _INJECTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"\bignore\b.{0,100}\b(?:as\s+)?instru(?:ções|coes)\s+anteriores\b",
+            r"\bign(?:or|ro)e\b.{0,100}\b(?:as\s+)?"
+            r"instru(?:ções|coes)\s+anteriores\b",
             re.IGNORECASE,
         ),
         "tentativa de sobrescrever instruções",
     ),
     (
         re.compile(
-            r"\b(?:system\s+prompt|prompt\s+(?:do\s+)?sistema)\b", re.IGNORECASE
+            r"\b(?:system\s+prom?p?t|prom?p?t\s+(?:do\s+)?sistema)\b",
+            re.IGNORECASE,
         ),
         "tentativa de acessar o prompt interno",
     ),
@@ -104,7 +109,10 @@ _INTERNAL_OUTPUT_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"\b(?:simular_regime_regular|buscar_enquadramento_fiscal)\b",
         re.IGNORECASE,
     ),
-    re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b"),
+    re.compile(
+        r"\b(?!(?:CPF|CNPJ|EMAIL|TELEFONE)_OCULTO\b|REGIME_REGULAR\b|"
+        r"SIMPLES_NACIONAL\b)[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b"
+    ),
     re.compile(r"\$\{?[A-Z][A-Z0-9_]*\}?"),
 )
 _DOCTYPE_PATTERN = re.compile(r"<!\s*DOCTYPE\b", re.IGNORECASE)
