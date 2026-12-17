@@ -149,8 +149,22 @@ def _user_confirmed_tool_codes(
         for item in args.get("itens", [])
         if isinstance(item, dict) and item.get("cst") is not None
     }
+    cativsn_codes = {
+        str(item["cAtivSN"]).strip()
+        for item in args.get("itens", [])
+        if isinstance(item, dict) and item.get("cAtivSN") is not None
+    }
 
     for code in codes:
+        if code in cativsn_codes:
+            explicit_cativsn = (
+                rf"\bcAtivSN\s*[:\-]?\s*{re.escape(code)}(?![A-Za-z0-9])"
+            )
+            if not any(
+                re.search(explicit_cativsn, message, re.IGNORECASE)
+                for message in user_messages
+            ):
+                return False
         if code in cst_codes:
             explicit_cst = rf"\bcst\s*[:\-]?\s*{re.escape(code)}(?!\d)"
             if any(
@@ -178,7 +192,7 @@ def _number_appears_in_user_messages(value: Any, messages: list[str]) -> bool:
     if not (expected == expected and abs(expected) != float("inf")):
         return False
 
-    number_pattern = re.compile(r"(?<![\d.,])[-+]?\d+(?:[.,]\d+)?(?![\d.,])")
+    number_pattern = re.compile(r"(?<![\d.,])[-+]?\d+(?:[.,]\d+)?(?!\d|[.,]\d)")
     for message in messages:
         for match in number_pattern.finditer(message):
             try:

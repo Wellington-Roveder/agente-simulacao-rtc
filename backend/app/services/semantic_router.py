@@ -15,6 +15,10 @@ _DOMAIN_ANCHORS: tuple[str, ...] = (
     "alíquota simples nacional regime regular lucro presumido real",
     "gerar DANFSe XML nota fiscal de serviço eletrônica",
     "classificação tributária cClassTrib NBS NCM redução de alíquota",
+    (
+        "qual o enquadramento ou código fiscal de um produto ou serviço no "
+        "regime regular ou Simples Nacional"
+    ),
 )
 
 
