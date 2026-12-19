@@ -1,13 +1,54 @@
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.api.v1.routes import get_agent, get_cache_service, get_rfb_client
+from app.api.v1.routes import (
+    _successful_calculation_result,
+    get_agent,
+    get_cache_service,
+    get_rfb_client,
+)
 from app.core.config import Settings
 from app.core.errors import LLMProviderError
 from app.main import create_app
 from app.services.openai_agent import AgentResponse
+
+
+@pytest.mark.parametrize(
+    "execution",
+    [
+        {"tool": "simular_regime_regular", "output": {"erro_execucao": "falhou"}},
+        {"tool": "simular_regime_regular", "output": {"objetos": None}},
+        {"tool": "simular_regime_regular", "output": {"objetos": []}},
+        {"tool": "simular_regime_regular", "output": {"objetos": [None]}},
+        {
+            "tool": "simular_regime_regular",
+            "output": {"objetos": [{"estadoItem": "INCONSISTENCIA_ENTRADA"}]},
+        },
+        {"tool": "buscar_enquadramento_fiscal", "output": {"objetos": [{}]}},
+        {"tool": "simular_regime_regular", "output": "invalid"},
+    ],
+)
+def test_successful_calculation_result_rejects_invalid_outputs(
+    execution: dict,
+) -> None:
+    assert _successful_calculation_result([execution]) is None
+
+
+def test_successful_calculation_result_uses_latest_valid_calculation() -> None:
+    earlier = {"objetos": [{"estadoItem": "CALCULADO"}]}
+    later = {"objetos": [{"estadoItem": "INCONSISTENCIA_ENTRADA"}]}
+
+    result = _successful_calculation_result(
+        [
+            {"tool": "simular_regime_regular", "output": earlier},
+            {"tool": "simular_simples_nacional", "output": later},
+        ]
+    )
+
+    assert result == {"tool": "simular_regime_regular", "data": earlier}
 
 
 def test_production_app_disables_api_documentation(monkeypatch) -> None:
